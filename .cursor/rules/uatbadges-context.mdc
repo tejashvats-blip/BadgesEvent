@@ -1,0 +1,50 @@
+---
+description: Engagifii Badges UAT Playwright — project context and conventions
+alwaysApply: true
+---
+
+# Uatbadges project context
+
+## Scope
+
+- **Only workspace:** `C:\Users\Abhilasha\Uatbadges`. Do **not** use or extend `EngagifiiTestPlaywright` unless the user explicitly asks.
+- **Ask the user** before scaffolding a new project or copying patterns from another repo.
+
+## App under test
+
+- Base URL: `https://eventupgrades.engagifii.in`
+- Badges list: `/badges`
+- Events (vsba search later): `/events?text=&page=1&pageSize=10`
+- UAT test board (manual reference): `https://eventupgrades.engagifii.in/uat/badges#tests` — 26 tests B1–B6
+
+## Login (Event Upgrades)
+
+- Form uses **Email**, **Password**, button **Sign In** (not legacy Username / LOG IN).
+- Use `LoginPage.ensureLoggedIn()` in `page-objects/LoginPage.ts`.
+- Credentials: `.env` → `BADGES_USERNAME` (full email, e.g. `admin@crescerance.com`), `BADGES_PASSWORD`.
+- Auth setup: `tests/auth.setup.ts` → `.auth/user.json` (see `playwright.config.ts` projects).
+- **Test event:** `.env` → `BADGES_TEST_EVENT_NAME` (full event title). All event flows use `tests/helpers/badgesTestEvent.ts` — B2.5.7, B4, B5. Optional `BADGES_TEST_EVENT_SEARCH` only shortens the events list query.
+
+## UI quirks
+
+- Viewport **1440×900** required for badge list **table** (Template sort, Search, Filter, Columns). Narrow width shows card layout only.
+- Manual B1.2 steps were validated in browser; automation mirrors board steps B1.2.1–B1.2.6.
+
+## Test structure
+
+- **B1–B2** in one test in `tests/b1-badge-templates-list.spec.ts`. B2.1 renames to **uat badge1** (not **UAT Badge** row). Known fail **B2.1.2**: board Enter vs blur save — `docs/uat-known-failures.md`.
+- B2.3 / B2.5 uploads use `manualStep()` + `page.pause()` (headed); optional assets in `test-assets/`.
+- Page objects: `BadgeTemplatesPage.ts`, `BadgeDesignerPage.ts`, `LoginPage.ts`.
+- **B5** via `runB5BadgeEventSteps` (Registrants → multi-select → Generate badges PDF); **B5.6** Avery print stays manual (annotation only).
+- **B6** via `runB6PermissionSteps` (sign out → non-admin `signInDirectOrgHome` — no workspace picker → restore admin). Default non-admin email in `badgesNonAdmin.ts`; password falls back to `BADGES_PASSWORD`. Skipped if password unset.
+- Temp specs removable after full serial pass: `tests/b4/b4-badge-designer.spec.ts`, `tests/b5/b5-badge-event.spec.ts`, `tests/b6/b6-permission.spec.ts`.
+- **UI/CSS:** prefer computed styles for colors; badge-only screenshots for layout; avoid full-page screenshot diff (dynamic data).
+
+## Run commands
+
+```powershell
+cd C:\Users\Abhilasha\Uatbadges
+npm run test:b1          # headless
+npm run test:b1:ui       # UI mode
+npx playwright test tests/b1-badge-templates-list.spec.ts --debug
+```

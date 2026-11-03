@@ -1,0 +1,98 @@
+/** Short “YOU SHOULD SEE” hints from the UAT board — used in test titles and failure messages. */
+export const B2 = {
+  'B2.1.1': 'A small pencil appears beside the template name on hover',
+  'B2.1.2': 'Header reads new name; Saving… then All changes saved (board: Enter — see known fail)',
+  'B2.1.3': 'After list round-trip, name is still uat badge1',
+  'B2.2.1': 'Bold style: dark left panel, blue outline on tile',
+  'B2.2.2': 'Each style shows primary chrome and accent; text not in chrome',
+  'B2.2.3': 'Ocean then Plum recolors badge; theme name highlighted',
+  'B2.2.4': 'Custom: Primary/Accent pickers, dark red on chrome',
+  'B2.2.5': 'Large then Normal type scale; segment white on gray',
+  'B2.2.6': 'Avery 5395 shape then back to Avery 5392 in header',
+  'B2.3.1': 'Logo on badge, dashed outline; text lines unchanged',
+  'B2.3.2': 'Logo moves/resizes; edge distance tag in inches',
+  'B2.3.3': 'Center snap: orange line, centered ↔',
+  'B2.3.4': 'Alt-drag: no snapping',
+  'B2.3.5': 'Arrow keys 1px; Shift+arrow 10px; nothing else moves',
+  'B2.3.6': 'Replace then Remove — logo gone',
+  'B2.4.1': 'Text row in index; box on badge; strip over it',
+  'B2.4.2': 'VIP bold and colored on badge',
+  'B2.4.3': 'Drag bottom-right; alignment buttons; snap like logo',
+  'B2.4.4': 'Bin removes box and Text row',
+  'B2.5.1': 'Background color picker: Design default, Theme, Custom, grid',
+  'B2.5.2': 'Pale yellow card; swatch shows code',
+  'B2.5.3': 'Image fills card; thumbnail with Replace/Remove/Fit/Opacity',
+  'B2.5.4': 'Fit + ~30% opacity watermark; text sharp',
+  'B2.5.5': 'Print preview: no placeholders or hover tags',
+  'B2.5.6': 'Reopen designer: color, image, fit, opacity unchanged',
+  'B2.5.7': 'PDF from Registrants matches color and faded image',
+  'B2.5.8': 'Remove image; Reset color — style default color only',
+} as const;
+
+export const B3 = {
+  'B3.1.1': 'Hover tag beside each line; sample value on the card',
+  'B3.1.2': 'Event-name line editable; size, B I U, colors, Replace field, Empty',
+  'B3.1.3': 'Replace field menu: Combined fields, Person, Organization, Event, Registration',
+  'B3.2.1': 'Field 1 swaps to Event location; chip is Jackson, MS',
+  'B3.2.2': 'Field 1 swaps back to Event name; chip is Annual Leadership Summit',
+  'B3.2.3': 'Day 1 sits at the end of the Field 1 line, after the Event name chip',
+  'B3.3.1': 'Event dates line clears; dashed FIELD 4; lines around it stay',
+  'B3.3.2': 'Insert a field restores Event dates; button reads Replace field',
+  'B3.3.3': 'Backspace removes the Title chip; Insert a field restores Program Director',
+  'B3.4.1': 'Organization line is bold, 18px, blue, and highlighted; other lines unchanged',
+  'B3.4.2': 'ALL CAPS shows immediately on the selected organization line',
+  'B3.4.3': 'Organization line uses Allura; Default · Hanken Grotesk stays the style font',
+  'B3.4.4': 'Reset returns size, bold, color, highlight, and font; reset control disables',
+  'B3.5.1': 'Combine fields dialog opens from Title; Title is the first part',
+  'B3.5.2': 'Second part is Organization Name; reads like Title · Organization',
+  'B3.5.3': 'Named Title and organization; Dot · is the default separator',
+  'B3.5.4': 'Create saves Title and organization; Title line prints Program Director · Organization',
+  'B3.5.5': 'Replace field lists Title and organization first under Combined fields, selected',
+  'B3.6.1': 'Title override: the card line that was Program Director now reads Director of Programs',
+  'B3.6.2': 'Edited rule and the Title line both read Programs Director',
+  'B3.6.3': 'Whole-value Oct does not change the date; Swap it wherever it appears is offered',
+  'B3.6.4': 'Contains mode: Event Dates prints October 14–16, 2026',
+  'B3.6.5': 'Both rules removed; Title is Program Director and dates are Oct 14–16, 2026',
+} as const;
+
+export const B4 = {
+  'B4.1.1':
+    'Preview with shows the test event; badge prints real event name and dates; URL has ?event=',
+  'B4.1.2': 'Replace field lists real Event name and Event dates values for the preview event',
+  'B4.1.3': 'Back to Sample data: Preview with Sample data; Ava Sample and Annual Leadership Summit',
+  'B4.2.1': 'Preview as… lists registrants for the preview event (sorted by last name)',
+  'B4.2.2': 'Picked registrant name on the badge card; Preview as field and Sample button',
+  'B4.2.3': 'Sample button restores Ava Sample sample attendee',
+  'B4.3.1': 'Print preview: no edit placeholders or hover tags on the badge',
+  'B4.3.2': 'Edit returns to design mode with Print preview off',
+  'B4.4.1': 'Applies to: Events section lists event types with All event types',
+  'B4.4.2': 'All event types selected; header shows Applies to All events; list shows chips',
+  'B4.4.3': 'Classes section offers All class types',
+  'B4.4.4': 'Badge templates list Applies to column shows the chips',
+  'B4.4.5': 'Clear all then re-select an event type; chips update',
+  'B4.5.1': 'More actions → Duplicate creates a (copy) template',
+  'B4.5.2': 'Reset design to defaults → Cancel leaves the design unchanged',
+  'B4.5.3': 'After Cancel, the (copy) template is still available',
+  'B4.5.4': 'Delete the duplicate copy from the list',
+} as const;
+
+export const B5 = {
+  'B5.1.1': 'Registrants tab for the test event; event title in the header',
+  'B5.2.1': 'Select all on the page; Generate Badges (N) appears in the toolbar',
+  'B5.3.1': 'Modal lists templates; pick yours; Avery layout summary and a live preview',
+  'B5.3.2': 'Preview names a registrant from the selection',
+  'B5.4.1': 'Perforation lines and Stock label toggles under Sheet options',
+  'B5.4.2': 'Sort by and Group by change print order; order list updates',
+  'B5.5.1': 'Generate N badges downloads a multi-badge PDF',
+  'B5.6.1': 'Print the PDF on Avery stock matching the template — manual only',
+} as const;
+
+export const B6 = {
+  'B6.1.1': 'Same workspace after non-admin sign-in',
+  'B6.1.2': 'Events menu has no Badge templates item',
+  'B6.1.3': '/badges does not open the list; no New template',
+  'B6.1.4': 'Registrants selection shows no Generate Badges or print badges',
+  'B6.1.5': 'Admin again: Badge templates nav and Generate Badges when people are ticked',
+} as const;
+
+export type B2StepId = keyof typeof B2;
