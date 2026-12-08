@@ -13,11 +13,21 @@
     "test:b3:5": "playwright test tests/b3/b3-5-combined-field.spec.ts",
     "test:b4": "playwright test tests/b4/b4-badge-designer.spec.ts",
     "test:b5": "playwright test tests/b5/b5-badge-event.spec.ts",
-    "test:b6": "playwright test tests/b6/b6-permission.spec.ts"
+    "test:b6": "playwright test tests/b6/b6-permission.spec.ts",
+    "test:b2": "playwright test tests/b2/b2-isolated.spec.ts --workers=1",
+    "test:b2.2": "node scripts/run-b2-section.mjs 2.2",
+    "test:b2.2:fail": "node scripts/run-b2-section.mjs 2.2 --fail-only",
+    "test:b2.4": "node scripts/run-b2-section.mjs 2.4",
+    "test:b2.5.7": "node scripts/run-b2-section.mjs 2.5.7",
+    "test:b2.4.2": "node scripts/run-b2-section.mjs 2.4",
+    "test:qa:b1": "cross-env BADGES_ENV=qa playwright test tests/b1-badge-templates-list.spec.ts",
+    "test:qa:b5": "cross-env BADGES_ENV=qa playwright test tests/b5/b5-badge-event.spec.ts",
+    "test:qa:b6": "cross-env BADGES_ENV=qa playwright test tests/b6/b6-permission.spec.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.58.2",
-    "@types/node": "^25.4.0"
+    "@types/node": "^25.4.0",
+    "cross-env": "^10.1.0"
   },
   "dependencies": {
     "dotenv": "^17.4.1"

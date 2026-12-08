@@ -4,5 +4,6 @@ playwright-report/
 blob-report/
 playwright/.cache/
 .env
+.env.qa
 .auth/
 .uat-badge-run-counter

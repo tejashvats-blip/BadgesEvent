@@ -12,9 +12,9 @@ alwaysApply: true
 
 ## App under test
 
-- Base URL: `https://eventupgrades.engagifii.in`
-- Badges list: `/badges`
-- Events (vsba search later): `/events?text=&page=1&pageSize=10`
+- **Deployment** (`.env`): `BADGES_BASE_URL` + optional `BADGES_DEPLOYMENT=preview1` | `event-upgrades` (auto-detected from URL if unset).
+- **Preview 1:** `https://automation.engagifii-preview1.com` — Username / LOG IN; badges in `iframe[title="Badges"]` at `/pages/events/badges`; events **All Events** → **Participants**; Generate badges in `iframe[title="Generate badges"]` via actions dropdown.
+- **Event Upgrades:** `https://eventupgrades.engagifii.in` — Email / Sign In; workspace picker; standalone `/badges`; `/events?...`; **Registrants** tab.
 - UAT test board (manual reference): `https://eventupgrades.engagifii.in/uat/badges#tests` — 26 tests B1–B6
 
 ## Login (Event Upgrades)
@@ -23,11 +23,12 @@ alwaysApply: true
 - Use `LoginPage.ensureLoggedIn()` in `page-objects/LoginPage.ts`.
 - Credentials: `.env` → `BADGES_USERNAME` (full email, e.g. `admin@crescerance.com`), `BADGES_PASSWORD`.
 - Auth setup: `tests/auth.setup.ts` → `.auth/user.json` (see `playwright.config.ts` projects).
-- **Test event:** `.env` → `BADGES_TEST_EVENT_NAME` (full event title). All event flows use `tests/helpers/badgesTestEvent.ts` — B2.5.7, B4, B5. Optional `BADGES_TEST_EVENT_SEARCH` only shortens the events list query.
+- **Test event:** `.env` → `BADGES_TEST_EVENT_NAME` for B4 / B6. **B5 only** uses `BADGES_B5_TEST_EVENT_NAME` (+ optional `BADGES_B5_TEST_EVENT_ID`, `BADGES_B5_TEST_EVENT_SEARCH`) via `badgesTestEvent.ts` — default decouple event on Preview 1 / QA shell.
 
 ## UI quirks
 
 - Viewport **1440×900** required for badge list **table** (Template sort, Search, Filter, Columns). Narrow width shows card layout only.
+- Badge templates list: applies-to column/filter control is **`Filter Used for`** (aria-label); older builds used **`Filter Applies to`**. Tab labels may read **For events** / **For classes** (lowercase).
 - Manual B1.2 steps were validated in browser; automation mirrors board steps B1.2.1–B1.2.6.
 
 ## Test structure

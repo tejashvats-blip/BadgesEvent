@@ -1,5 +1,6 @@
 import type { BadgeDesignerPage } from '../../page-objects/BadgeDesignerPage';
 import { B3 } from '../helpers/uatExpectations';
+import { expect } from '../fixtures/badges.fixture';
 
 type StepRunner = {
   step: (title: string, body: () => Promise<void>) => Promise<void>;
@@ -9,6 +10,15 @@ type StepRunner = {
 export async function runB3BadgeDesignerSteps(designer: BadgeDesignerPage, test: StepRunner) {
   await test.step('B3.0 — baseline (no display overrides on reused templates)', async () => {
     await designer.ensureDesignerBaselineForB3();
+    const sampleDates = await designer.checkField4MatchesSampleEventDates();
+    if (!sampleDates.pass) {
+      expect
+        .soft(
+          sampleDates.pass,
+          `B3.0 sample Event dates after clearing overrides\n  Expected: ${sampleDates.expected}\n  Received: ${sampleDates.received}`
+        )
+        .toBe(true);
+    }
   });
 
   await test.step('B3.1 — Lines, chips and hover tags', async () => {
@@ -108,10 +118,26 @@ export async function runB3BadgeDesignerSteps(designer: BadgeDesignerPage, test:
 
     await test.step(`B3.6.4 — contains mode prints October (${B3['B3.6.4']})`, async () => {
       await designer.swapOctOverrideToContains();
+      const monthCheck = await designer.checkEventDatesMonthOnBadgeCard('full');
+      if (!monthCheck.pass) {
+        expect
+          .soft(
+            monthCheck.pass,
+            `B3.6.4 Event Dates month prefix\n  Expected: ${monthCheck.expected}\n  Received month: ${monthCheck.receivedMonth || '(none)'}\n  Full line: ${monthCheck.received}`
+          )
+          .toBe(true);
+      }
     });
 
     await test.step(`B3.6.5 — remove both rules (${B3['B3.6.5']})`, async () => {
       await designer.removeBothDisplayOverrides();
+      const sampleDates = await designer.checkField4MatchesSampleEventDates();
+      expect
+        .soft(
+          sampleDates.pass,
+          `B3.6.5 sample Event dates after removing overrides\n  Expected: ${sampleDates.expected}\n  Received: ${sampleDates.received}`
+        )
+        .toBe(true);
     });
   });
 }

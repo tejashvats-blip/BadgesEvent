@@ -13,3 +13,9 @@ Track cases where the test board expectation does not match Preview 2 behavior. 
 | **B2.1.3** | Without **Enter**, original name (**New badge template 18**) remains on the list after back + reopen | List shows **Uat badge1** / **Uat badge1s**; **template 18 row gone** | **Fail** |
 
 Rename attempt uses **`uat badge1`** (distinct from **UAT Badge** row). Continue B2.2+ on whatever name is on the list after B2.1 (often **`Uat badge1s`** in Preview 2).
+
+| ID | Board says | Observed (Preview 1) | Status |
+|----|------------|----------------------|--------|
+| **B5.3.1** (legacy event) | Generate modal **N** matches Participants **select all** count | On **Event_20260507-100158**: grid **11 selected**, modal **1 badge** | **N/A for B5** — B5 uses **Test event decouple 20261030072513**; export/count asserted in `b5BadgeEventSteps` |
+| **B6.1.4** | Non-admin registrants: no Generate Badges when rows selected | Participants grid ready marker timeouts for limited user on Preview 1 | **Skipped** (`b6PermissionSteps` — normal user only) |
+| **B2.5.7** | PDF from Registrants (color + faded image) | Generate badges iframe/menu from Participants in serial B1 (`generateBadgesForSelection`) | **Skipped** (`b1-badge-templates-list.spec.ts`; use `npm run test:b5` when fixed) |

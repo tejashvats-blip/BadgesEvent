@@ -5,6 +5,8 @@ import {
   badgesTestEventName,
   badgesTestEventRowMatch,
   badgesTestEventSearch,
+  badgesTestEventDatesReplacePattern,
+  badgesAppliesToEventType,
   badgesWorkspaceCode,
 } from '../helpers/badgesTestEvent';
 import { B4 } from '../helpers/uatExpectations';
@@ -40,12 +42,12 @@ export async function runB4BadgeDesignerSteps(
     await test.step(`B4.1.2 — Replace field event values (${B4['B4.1.2']})`, async () => {
       await designer.expectReplaceFieldMenuShowsEventValues(
         eventName,
-        /Event Dates\s+Nov 18, 2026/i
+        badgesTestEventDatesReplacePattern()
       );
     });
 
     await test.step(`B4.1.3 — back to Sample data (${B4['B4.1.3']})`, async () => {
-      await designer.returnPreviewToSampleData(workspace);
+      await designer.returnPreviewToSampleData(workspace, eventName);
     });
   });
 
@@ -59,7 +61,7 @@ export async function runB4BadgeDesignerSteps(
     });
 
     await test.step(`B4.2.2 — pick registrant (${B4['B4.2.2']})`, async () => {
-      await designer.pickFirstPreviewRegistrant();
+      await designer.pickFirstPreviewRegistrant(badgesPreviewRegistrantSearch());
     });
 
     await test.step(`B4.2.3 — Sample link (${B4['B4.2.3']})`, async () => {
@@ -93,26 +95,26 @@ export async function runB4BadgeDesignerSteps(
     await test.step(`B4.4.4 — list chips (${B4['B4.4.4']})`, async () => {
       await designer.expectAppliesToAssignment(/All events/i);
       await designer.returnToList();
+      await badgeTemplates.ensureTemplateListed(templateName);
       await expect(badgeTemplates.rowLink(templateName, /All events/i)).toBeVisible({
         timeout: 30_000,
       });
       await badgeTemplates.openDesigner(templateName, /All events/i);
+      await badgeTemplates.releaseTemplateListSearch();
     });
 
     await test.step(`B4.4.5 — Clear all and one type (${B4['B4.4.5']})`, async () => {
       await designer.clearAppliesToAssignments();
-      await designer.assignSingleEventType('Contest');
+      await designer.assignSingleEventType(badgesAppliesToEventType());
     });
   });
 
   await test.step('B4.5 — The ⋯ menu', async () => {
-    const copyName = `${templateName} (copy)`;
+    const br = badgeTemplates.root;
+    let copyName = `${templateName} (copy)`;
 
-    await test.step(`B4.5.1 — Duplicate (${B4['B4.5.1']})`, async () => {
-      await designer.duplicateFromMoreActions();
-      await expect(designer.page.getByRole('button', { name: copyName })).toBeVisible({
-        timeout: 30_000,
-      });
+    await test.step(`B4.5.1 — Copy (${B4['B4.5.1']})`, async () => {
+      copyName = await designer.duplicateFromMoreActions(templateName);
     });
 
     await test.step(`B4.5.2 — Reset design Cancel (${B4['B4.5.2']})`, async () => {
@@ -120,19 +122,21 @@ export async function runB4BadgeDesignerSteps(
     });
 
     await test.step(`B4.5.3 — copy still on designer (${B4['B4.5.3']})`, async () => {
-      await expect(designer.page.getByRole('button', { name: copyName })).toBeVisible({
-        timeout: 30_000,
-      });
+      await designer.expectDesignerTemplateTab(copyName);
     });
 
     await test.step(`B4.5.4 — Delete copy (${B4['B4.5.4']})`, async () => {
       await designer.returnToList();
+      const copyRows = badgeTemplates.rowLinksForTemplate(copyName);
+      const copiesBefore = await copyRows.count();
       await badgeTemplates.openActionsMenu(copyName);
-      await designer.page.getByRole('menuitem', { name: 'Delete' }).click();
-      await designer.page.getByRole('button', { name: 'Delete' }).click();
-      await expect(designer.page.getByText(/Badge template deleted/i)).toBeVisible({ timeout: 30_000 });
-      await expect(badgeTemplates.rowLink(copyName)).toHaveCount(0);
-      await badgeTemplates.openDesigner(templateName);
+      await br.getByRole('menuitem', { name: 'Delete' }).click();
+      await br.getByRole('button', { name: 'Delete' }).click();
+      await expect(br.getByText(/Badge template deleted/i)).toBeVisible({ timeout: 30_000 });
+      await expect(copyRows).toHaveCount(Math.max(0, copiesBefore - 1));
+      await badgeTemplates.openDesignerViaActionsMenu(templateName);
+      await badgeTemplates.releaseTemplateListSearch();
+      await designer.expectDesignerShell();
     });
   });
 }

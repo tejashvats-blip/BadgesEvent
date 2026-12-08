@@ -6,8 +6,11 @@
  * Optional: BADGES_B4_TEMPLATE_NAME (or BADGES_B2_TEMPLATE_NAME), BADGES_PREVIEW_REGISTRANT_SEARCH,
  * BADGES_DESIGNER_URL to open a specific designer URL.
  *
+ * Preview 1 — `.env`: BADGES_BASE_URL (preview1), BADGES_TEST_EVENT_NAME, login vars.
+ *
  * npm run test:b4
- * npx playwright test tests/b4/b4-badge-designer.spec.ts --headed --workers=1
+ * $env:BADGES_B4_TEMPLATE_NAME="uat badge49"; npm run test:b4
+ * npx playwright test tests/b4/b4-badge-designer.spec.ts --debug
  */
 import { BadgeDesignerPage } from '../../page-objects/BadgeDesignerPage';
 import { test } from '../fixtures/badges.fixture';

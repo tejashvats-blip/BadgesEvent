@@ -34,7 +34,7 @@ export const B3 = {
   'B3.1.2': 'Event-name line editable; size, B I U, colors, Replace field, Empty',
   'B3.1.3': 'Replace field menu: Combined fields, Person, Organization, Event, Registration',
   'B3.2.1': 'Field 1 swaps to Event location; chip is Jackson, MS',
-  'B3.2.2': 'Field 1 swaps back to Event name; chip is Annual Leadership Summit',
+  'B3.2.2': 'Field 1 swaps back to Event name; chip is Annual summar conference',
   'B3.2.3': 'Day 1 sits at the end of the Field 1 line, after the Event name chip',
   'B3.3.1': 'Event dates line clears; dashed FIELD 4; lines around it stay',
   'B3.3.2': 'Insert a field restores Event dates; button reads Replace field',
@@ -51,15 +51,15 @@ export const B3 = {
   'B3.6.1': 'Title override: the card line that was Program Director now reads Director of Programs',
   'B3.6.2': 'Edited rule and the Title line both read Programs Director',
   'B3.6.3': 'Whole-value Oct does not change the date; Swap it wherever it appears is offered',
-  'B3.6.4': 'Contains mode: Event Dates prints October 14–16, 2026',
-  'B3.6.5': 'Both rules removed; Title is Program Director and dates are Oct 14–16, 2026',
+  'B3.6.4': 'Contains mode: Event Dates prints October 14 2026',
+  'B3.6.5': 'Both rules removed; Title is Program Director and dates are Oct 14 2026',
 } as const;
 
 export const B4 = {
   'B4.1.1':
     'Preview with shows the test event; badge prints real event name and dates; URL has ?event=',
   'B4.1.2': 'Replace field lists real Event name and Event dates values for the preview event',
-  'B4.1.3': 'Back to Sample data: Preview with Sample data; Ava Sample and Annual Leadership Summit',
+  'B4.1.3': 'Back to Sample data: sample event name and Oct 14 2026; Ava Sample on card',
   'B4.2.1': 'Preview as… lists registrants for the preview event (sorted by last name)',
   'B4.2.2': 'Picked registrant name on the badge card; Preview as field and Sample button',
   'B4.2.3': 'Sample button restores Ava Sample sample attendee',
@@ -70,7 +70,7 @@ export const B4 = {
   'B4.4.3': 'Classes section offers All class types',
   'B4.4.4': 'Badge templates list Applies to column shows the chips',
   'B4.4.5': 'Clear all then re-select an event type; chips update',
-  'B4.5.1': 'More actions → Duplicate creates a (copy) template',
+  'B4.5.1': 'More actions → Copy creates a (copy) template',
   'B4.5.2': 'Reset design to defaults → Cancel leaves the design unchanged',
   'B4.5.3': 'After Cancel, the (copy) template is still available',
   'B4.5.4': 'Delete the duplicate copy from the list',
@@ -90,7 +90,7 @@ export const B5 = {
 export const B6 = {
   'B6.1.1': 'Same workspace after non-admin sign-in',
   'B6.1.2': 'Events menu has no Badge templates item',
-  'B6.1.3': '/badges does not open the list; no New template',
+  'B6.1.3': 'badges URL shows Access Denied (Preview 1: /pages/unauthorize); no template list',
   'B6.1.4': 'Registrants selection shows no Generate Badges or print badges',
   'B6.1.5': 'Admin again: Badge templates nav and Generate Badges when people are ticked',
 } as const;

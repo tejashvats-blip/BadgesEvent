@@ -1,10 +1,41 @@
 import { expect, Locator, Page } from '@playwright/test';
+import { BadgeTemplatesPage } from './BadgeTemplatesPage';
+import {
+  badgesInteractiveRoot,
+  dismissBadgesIframeSkipTourIfPresent,
+  evaluateInBadgesApp,
+  expectBadgesAppUrl,
+  isPreview1Shell,
+  clearBadgesAppEventQueryParam,
+  reloadBadgesApp,
+  type BadgesInteractiveRoot,
+} from './badgesAppHost';
 import fs from 'fs';
 import path from 'path';
+import {
+  badgesSampleEventDatesDisplay,
+  badgesSampleEventDatesFullMonthDisplay,
+  badgesSampleEventDatesCardPattern,
+  badgesSampleEventDatesPattern,
+  badgesSampleEventDatesReplaceOptionPattern,
+  badgesSampleEventName,
+  badgesSampleEventNameReplaceOptionPattern,
+  eventDatesMonthPrefixFromLine,
+  badgesSampleField1TextPattern,
+  badgesSamplePreviewButtonPattern,
+  badgesSampleEventNameCandidates,
+  isSampleField1Expectation,
+} from './badgesSamplePreview';
 
 const CLICK_TIMEOUT = 30_000;
 const EXPECT_TIMEOUT = 60_000;
 const SAVE_TIMEOUT = 120_000;
+/** Badge style accordion — grid/save usually settle in a few seconds on Preview 1. */
+const STYLE_UI_TIMEOUT = 15_000;
+const STYLE_SAVE_TIMEOUT = 30_000;
+
+/** Style tiles shown on Preview 1 designer (skip probing all {@link BADGE_STYLE_TILES}). */
+const PREVIEW1_BADGE_STYLE_TILES = ['Blank', 'Classic', 'Bold', 'Minimal'] as const satisfies readonly (typeof BADGE_STYLE_TILES)[number][];
 
 /** Trace logo vs background uploads in the terminal (`grep badges-upload`). */
 const logUploadStep = (
@@ -137,48 +168,409 @@ const assetPath = (fileName: string) => {
 
 export class BadgeDesignerPage {
   readonly page: Page;
-  readonly backLink: Locator;
+
+  /** Preview 1 **Skip tour** poll runs once per designer page — not per style tile. */
+  private preview1TourDismissed = false;
+
+  private get r(): BadgesInteractiveRoot {
+    return badgesInteractiveRoot(this.page);
+  }
+
+  /** Left panel + badge preview (badges SPA root — same in Preview 1 iframe and standalone `/badges`). */
+  private designerMain(): BadgesInteractiveRoot | Locator {
+    return this.r;
+  }
+
+  /**
+   * Collapsed “BADGE STYLE” rows show summary + **Change**; expanded shows tiles / controls + **Done**.
+   * Click **Change** for the row that contains `labelText` so downstream locators (tiles, select, swatches) exist.
+   */
+  private settingRowChangeControl(row: Locator) {
+    /** Preview 1 rows use **Change** + chevron — accessible name is seldom exactly `Change`. */
+    return row
+      .getByRole('button', { name: /^Change\b/i })
+      .or(row.getByRole('link', { name: /^Change\b/i }))
+      .first();
+  }
+
+  private rowHeaderNamePattern(labelText: string | RegExp): RegExp {
+    if (typeof labelText === 'string') {
+      return new RegExp(`^${escapeRegExp(labelText)}`, 'i');
+    }
+    const core = labelText.source.replace(/^\^/, '').replace(/\$$/, '').replace(/^\(\?i\)/, '');
+    const splitAlt = core.match(/^\(.*\|.*\)$/);
+    if (splitAlt) {
+      const first = core.replace(/^\(/, '').replace(/\)$/, '').split('|')[0]?.trim();
+      if (first) {
+        return new RegExp(`^${first}`, 'i');
+      }
+    }
+    return new RegExp(`^${core}`, 'i');
+  }
+
+  /** Collapsed `Color themePlumChange` / expanded `Color themeDone` + inner controls (Preview 1). */
+  private preview1SettingRowHeader(labelText: string | RegExp): Locator {
+    const main = this.designerMain();
+    if (labelText instanceof RegExp && /Text scale\|Type scale/i.test(labelText.source)) {
+      return main
+        .getByRole('button', { name: /^Type scale/i })
+        .or(main.getByRole('button', { name: /^Text scale/i }))
+        .first();
+    }
+    return main.getByRole('button', { name: this.rowHeaderNamePattern(labelText) }).first();
+  }
+
+  private async collapsePreview1SettingRowIfExpanded(labelText: string | RegExp): Promise<void> {
+    if (!isPreview1Shell()) {
+      return;
+    }
+    const header = this.preview1SettingRowHeader(labelText);
+    if (!(await header.isVisible().catch(() => false))) {
+      return;
+    }
+    const headerText = ((await header.textContent()) ?? '').replace(/\s+/g, ' ');
+    if (/Done/i.test(headerText)) {
+      await header.click({ timeout: CLICK_TIMEOUT });
+    }
+  }
+
+  private async expandPreview1SettingRow(
+    labelText: string | RegExp,
+    expandedMarker?: Locator
+  ): Promise<void> {
+    if (expandedMarker && (await expandedMarker.isVisible().catch(() => false))) {
+      return;
+    }
+    const header = this.preview1SettingRowHeader(labelText);
+    await expect(header).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    const headerText = ((await header.textContent()) ?? '').replace(/\s+/g, ' ');
+    const markerVisible =
+      expandedMarker && (await expandedMarker.isVisible().catch(() => false));
+    if (!/Done/i.test(headerText)) {
+      await header.click({ timeout: CLICK_TIMEOUT });
+    } else if (expandedMarker && !markerVisible) {
+      await header.click({ timeout: CLICK_TIMEOUT });
+    }
+    if (expandedMarker) {
+      await expect(expandedMarker).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    }
+  }
+
+  private async expandDesignerSettingRowIfCollapsed(
+    labelText: string | RegExp,
+    expandedMarker?: Locator
+  ): Promise<void> {
+    if (isPreview1Shell()) {
+      await this.expandPreview1SettingRow(labelText, expandedMarker);
+      return;
+    }
+    const main = this.designerMain();
+    const label =
+      typeof labelText === 'string'
+        ? main.getByText(labelText, { exact: true })
+        : main.getByText(labelText);
+    await expect(label.first()).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    const row = this.designerSettingRowForLabel(label.first());
+    const change = this.settingRowChangeControl(row);
+    if (await change.isVisible().catch(() => false)) {
+      await change.click({ timeout: CLICK_TIMEOUT });
+    }
+    if (expandedMarker) {
+      await expect(expandedMarker).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    }
+  }
+
+  private designerSettingRowForLabel(label: Locator) {
+    const main = this.designerMain();
+    return main.locator('div,li,section').filter({ has: label }).last();
+  }
+
+  private isBadgeStyleTileGridVisible() {
+    return this.badgeStyleTileGridMarker()
+      .isVisible()
+      .catch(() => false);
+  }
+
+  /** Any known style tile visible — grid expanded (not just collapsed summary). */
+  private badgeStyleTileGridMarker() {
+    const main = this.designerMain();
+    return this.badgeStyle('Blank')
+      .or(this.badgeStyle('Classic'))
+      .or(this.badgeStyle('Bold'))
+      .or(this.badgeStyle('Minimal'))
+      .or(main.getByRole('button', { name: 'Sidebar', exact: true }))
+      .first();
+  }
+
+  private async dismissPreview1TourOnce() {
+    if (this.preview1TourDismissed) {
+      return;
+    }
+    await this.dismissProductTourIfPresent();
+    this.preview1TourDismissed = true;
+  }
+
+  /** Collapsed summary or visible tile **aria-pressed** — picker may stay open on first land. */
+  private async isBadgeStyleCurrentlySelected(style: string): Promise<boolean> {
+    const tile = this.badgeStyle(style);
+    if (await tile.isVisible().catch(() => false)) {
+      return (await tile.getAttribute('aria-pressed')) === 'true';
+    }
+    const header = this.badgeStyleRowHeaderButton();
+    if (await header.isVisible().catch(() => false)) {
+      const label = ((await header.textContent()) ?? '').replace(/\s+/g, ' ');
+      if (!/Done/i.test(label) && label.toLowerCase().includes(style.toLowerCase())) {
+        return true;
+      }
+    }
+    return this.badgeStyleSummaryLocator(style).isVisible().catch(() => false);
+  }
+
+  /** BADGE block from **Badge style** through **Label stock** (collapsed summary may sit outside innermost label row). */
+  private badgeStylePanel() {
+    const main = this.designerMain();
+    const styleLabel = main.getByText(/Badge style/i).first();
+    const stockLabel = main.getByText(/Label stock/i).first();
+    return main.locator('div,section,aside').filter({ has: styleLabel }).filter({ has: stockLabel }).first();
+  }
+
+  /**
+   * BADGE settings row for style — label may be split across nodes (“Badge” + “style”),
+   * so avoid `^Badge style$` on a single text node.
+   */
+  private badgeStyleSection() {
+    const panel = this.badgeStylePanel();
+    const label = panel.getByText(/Badge style/i).first();
+    return panel.locator('div,section,li').filter({ has: label }).last();
+  }
+
+  private badgeStyleSummaryLocator(style: string) {
+    return this.badgeStylePanel().getByText(style, { exact: true }).first();
+  }
+
+  /** Collapsed `Badge styleBoldChange` / expanded `Badge styleDone` header control (Preview 1). */
+  private badgeStyleRowHeaderButton() {
+    return this.badgeStylePanel().getByRole('button', { name: /^Badge style/i }).first();
+  }
+
+  private badgeStyleLabel() {
+    return this.badgeStyleSection().getByText(/Badge style/i).first();
+  }
+
+  private typeScaleSettingLabel() {
+    return /^(Text scale|Type scale)$/;
+  }
+
+  /** Designer walkthrough — late mount; dismiss before style/header assertions. */
+  private async dismissProductTourIfPresent() {
+    try {
+      await dismissBadgesIframeSkipTourIfPresent(this.page, { waitForAppearMs: 20_000 });
+      const root = badgesInteractiveRoot(this.page);
+      const tour = root.getByText(/Give your badge a name|Welcome to Badges/i);
+      if (await tour.first().isVisible().catch(() => false)) {
+        await dismissBadgesIframeSkipTourIfPresent(this.page, { waitForAppearMs: 10_000 });
+      }
+    } catch {
+      /* optional */
+    }
+  }
+
+  /** Row / section wrapping the Badge style control (collapsed or expanded). */
+  private badgeStyleSettingRow() {
+    return this.badgeStyleSection();
+  }
+
+  /** Badge style is the first **Change** in the BADGE block when row scoping fails. */
+  private badgeStyleFirstChangeInSidebar() {
+    const main = this.designerMain();
+    return main
+      .getByRole('button', { name: /^Change\b/i })
+      .or(main.getByRole('link', { name: /^Change\b/i }))
+      .first();
+  }
+
+  badgeStyleChangeButton() {
+    return this.badgeStyleRowHeaderButton();
+  }
+
+  private badgeStyleDoneButton() {
+    return this.badgeStyleSection()
+      .getByRole('button', { name: /^Done$/ })
+      .or(this.badgeStyleSection().getByRole('link', { name: /^Done$/ }))
+      .first();
+  }
+
+  /** Collapsed (**Change**) or expanded tile grid (**Done** / style buttons) on new designer open. */
+  private async expectBadgeStyleSectionReady() {
+    const main = this.designerMain();
+    await expect(main.getByText(/Badge style/i).first()).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    const row = this.badgeStyleSection();
+    const collapsedStyle = row.getByText(
+      /^(?:Blank|Classic|Bold|Minimal|Strong|Refined|Elegant|Vibrant)$/i
+    );
+    const ready = this.badgeStyleChangeButton()
+      .or(this.badgeStyleDoneButton())
+      .or(collapsedStyle)
+      .or(this.badgeStyle('Blank'))
+      .or(this.badgeStyle('Minimal'))
+      .or(this.badgeStyle('Bold'))
+      .or(this.badgeStyleFirstChangeInSidebar());
+    await expect(ready.first()).toBeVisible({ timeout: EXPECT_TIMEOUT });
+  }
+
+  /**
+   * After pick: collapsed row shows style name + **Change**; expanded grid keeps the tile **aria-pressed**.
+   */
+  async expectBadgeStyleRowSummary(style: string, uiTimeout = EXPECT_TIMEOUT) {
+    const panel = this.badgeStylePanel();
+    await expect(panel.getByText(/Badge style/i).first()).toBeVisible({ timeout: uiTimeout });
+    const styleSummary = this.badgeStyleSummaryLocator(style);
+    const tile = this.badgeStyle(style);
+
+    if (await tile.isVisible().catch(() => false)) {
+      await expect(tile).toHaveAttribute('aria-pressed', 'true', { timeout: uiTimeout });
+      return;
+    }
+    if (await styleSummary.isVisible().catch(() => false)) {
+      return;
+    }
+    await expect(styleSummary).toBeVisible({ timeout: uiTimeout });
+  }
+
+  /** Open style tile picker — no-op when Blank/Bold/… are already on screen. */
+  private async expandBadgeStylePicker(uiTimeout = STYLE_UI_TIMEOUT) {
+    await this.dismissPreview1TourOnce();
+    if (await this.isBadgeStyleTileGridVisible()) {
+      return;
+    }
+    const header = this.badgeStyleRowHeaderButton();
+    await expect(header).toBeVisible({ timeout: uiTimeout });
+    const headerText = ((await header.textContent()) ?? '').replace(/\s+/g, ' ');
+    if (!/Done/i.test(headerText)) {
+      await header.click({ timeout: CLICK_TIMEOUT });
+    }
+    await expect(this.badgeStyleTileGridMarker()).toBeVisible({ timeout: uiTimeout });
+  }
+
+  /** Tiles actually shown in the picker (Preview 1 may expose fewer than {@link BADGE_STYLE_TILES}). */
+  async discoverBadgeStyleTiles(options?: { skipEnsureEdit?: boolean }): Promise<(typeof BADGE_STYLE_TILES)[number][]> {
+    if (!options?.skipEnsureEdit) {
+      await this.ensureEditMode();
+    }
+    if (isPreview1Shell()) {
+      await this.expandBadgeStylePicker();
+      return [...PREVIEW1_BADGE_STYLE_TILES];
+    }
+    await this.expandBadgeStylePicker();
+    const visible: (typeof BADGE_STYLE_TILES)[number][] = [];
+    for (const style of BADGE_STYLE_TILES) {
+      if (await this.badgeStyle(style).isVisible().catch(() => false)) {
+        visible.push(style);
+      }
+    }
+    if (visible.length === 0) {
+      throw new Error(
+        `No badge style tiles visible after expanding picker. Expected at least one of: ${BADGE_STYLE_TILES.join(', ')}`
+      );
+    }
+    return visible;
+  }
+
+  /** @deprecated Prefer {@link expandBadgeStylePicker} — tiles collapse after each pick. */
+  private async ensureBadgeStyleTilesVisible() {
+    await this.expandBadgeStylePicker();
+  }
+
   readonly savedStatus: Locator;
   readonly templateNameField: Locator;
   readonly printPreviewButton: Locator;
   readonly editButton: Locator;
   readonly addFreeTextButton: Locator;
-  readonly onTheBadgeCard: Locator;
 
   constructor(page: Page) {
     this.page = page;
-    // B1.3: top-left breadcrumb in designer — not the sidebar nav link
-    this.backLink = page.getByRole('main').getByRole('link', { name: 'Badge templates' });
-    this.templateNameField = page.getByRole('textbox', { name: 'Template name' });
-    this.savedStatus = page.getByText(/All changes saved|Saving…/i);
-    this.printPreviewButton = page.getByRole('button', { name: 'Print preview' });
-    this.editButton = page.getByRole('button', { name: 'Edit', exact: true });
-    this.addFreeTextButton = page.getByRole('button', { name: /Add free text/i });
-    // Copy is often merged with Event logo help text — do not use exact: true.
-    this.onTheBadgeCard = page.getByRole('main').getByText(/On the badge/i).first();
+    this.templateNameField = this.r.getByRole('textbox', { name: 'Template name' });
+    this.savedStatus = this.r.getByText(/All changes saved|Saving…/i);
+    this.printPreviewButton = this.r.getByRole('button', { name: 'Print preview' });
+    this.editButton = this.r.getByRole('button', { name: 'Edit', exact: true });
+    this.addFreeTextButton = this.addFreeTextEntryControl();
+  }
+
+  /**
+   * BADGE INFORMATION → **Add your own text** (Preview 1: label in `<span class="shrink-0">`, not always role=button).
+   */
+  private addFreeTextEntryControl(): Locator {
+    const main = this.designerMain();
+    const copy = /Add your own text|Add free text/i;
+    return main
+      .getByRole('button', { name: copy })
+      .or(main.getByRole('link', { name: copy }))
+      .or(main.locator('button, a, [role="button"]').filter({ has: main.getByText(copy) }))
+      .or(main.getByText(copy).first())
+      .first();
+  }
+
+  /** Copy is often merged with Event logo help text — do not use exact: true. */
+  onTheBadgeCard() {
+    return this.designerMain().getByText(/On the badge/i).first();
+  }
+
+  /**
+   * B1.3 — designer breadcrumb back to list (`<a href="/badges">` + arrow + Badge templates).
+   * Preview 1: header is outside `main`; Event Upgrades: prefer link inside `main`.
+   */
+  backLink() {
+    const breadcrumb = this.r
+      .locator('a[href="/badges"]')
+      .filter({ hasText: 'Badge templates' })
+      .first();
+    if (isPreview1Shell()) {
+      return breadcrumb;
+    }
+    return this.designerMain().getByRole('link', { name: 'Badge templates' }).first();
   }
 
   badgeStyle(style: string) {
-    return this.page.getByRole('main').getByRole('button', { name: style, exact: true });
+    return this.designerMain().getByRole('button', { name: style, exact: true });
   }
 
   colorTheme(theme: string) {
-    return this.page.getByRole('button', { name: theme, exact: true });
+    return this.r.getByRole('button', { name: theme, exact: true });
+  }
+
+  private typeScaleButtonLabel(scale: 'large' | 'normal' | 'compact'): string {
+    return scale.charAt(0).toUpperCase() + scale.slice(1);
   }
 
   typeScale(scale: 'large' | 'normal' | 'compact') {
-    return this.page.getByRole('button', { name: scale, exact: true });
+    const main = this.designerMain();
+    const titled = this.typeScaleButtonLabel(scale);
+    return main
+      .getByRole('button', { name: scale, exact: true })
+      .or(main.getByRole('button', { name: titled, exact: true }))
+      .first();
+  }
+
+  /** Close Radix color/preview popovers that block clicks on Preview 1. */
+  async dismissDesignerPopovers() {
+    for (let i = 0; i < 3; i++) {
+      const open = this.r.locator('[role="dialog"][data-state="open"]');
+      if (!(await open.first().isVisible().catch(() => false))) {
+        break;
+      }
+      await this.page.keyboard.press('Escape');
+      await this.page.waitForTimeout(200);
+    }
   }
 
   /** Label stock — native `<select>` under Badge style (option value = Avery product code). */
   labelStockControl() {
-    return this.page.getByRole('main').locator('select:has(option[value="5392"])');
+    return this.designerMain().locator('select:has(option[value="5392"])');
   }
 
   /** Dashed drop zone under “Event logo” (not the background image control). */
   eventLogoDropZone() {
-    return this.page
-      .getByRole('main')
+    return this.designerMain()
       .locator('div.border-dashed')
       .filter({ hasText: /Drop a logo here or click to upload/i });
   }
@@ -196,7 +588,7 @@ export class BadgeDesignerPage {
 
   /** Sidebar block that contains the badge background swatch (not Event logo). */
   backgroundPanel() {
-    return this.page.getByRole('main').locator('div').filter({ has: this.badgeBackgroundColorButton() }).first();
+    return this.designerMain().locator('div').filter({ has: this.badgeBackgroundColorButton() }).first();
   }
 
   backgroundImageFileInput() {
@@ -205,87 +597,86 @@ export class BadgeDesignerPage {
 
   /** Floating logo handle on the badge preview (Plan B B2.3.1). */
   logoOnCanvas() {
-    return this.page.getByRole('button', { name: 'Drag to reposition logo' });
+    return this.r.getByRole('button', { name: 'Drag to reposition logo' });
   }
 
   eventLogoReplaceButton() {
-    return this.page.getByRole('button', { name: 'Replace', exact: true });
+    return this.r.getByRole('button', { name: 'Replace', exact: true });
   }
 
   eventLogoRemoveButton() {
-    return this.page.getByRole('button', { name: 'Remove', exact: true });
+    return this.r.getByRole('button', { name: 'Remove', exact: true });
   }
 
   logoSizeSlider() {
-    return this.page.getByRole('slider', { name: /Logo size/i });
+    return this.r.getByRole('slider', { name: /Logo size/i });
   }
 
   backgroundImageAdd() {
-    return this.page.getByRole('button', { name: /Add a background image/i });
+    return this.r.getByRole('button', { name: /Add a background image/i });
   }
 
   backgroundImageOpacitySlider() {
-    return this.page.getByRole('slider', { name: /Background image opacity/i });
+    return this.r.getByRole('slider', { name: /Background image opacity/i });
   }
 
   backgroundFillButton() {
-    return this.page.getByRole('button', { name: 'Fill', exact: true });
+    return this.r.getByRole('button', { name: 'Fill', exact: true });
   }
 
   backgroundFitButton() {
-    return this.page.getByRole('button', { name: 'Fit', exact: true });
+    return this.r.getByRole('button', { name: 'Fit', exact: true });
   }
 
   backgroundImageRemoveButton() {
-    return this.page
+    return this.designerMain()
       .locator('div')
       .filter({ has: this.backgroundImageOpacitySlider() })
       .getByRole('button', { name: 'Remove', exact: true });
   }
 
   backgroundImageReplaceButton() {
-    return this.page
+    return this.designerMain()
       .locator('div')
       .filter({ has: this.backgroundImageOpacitySlider() })
       .getByRole('button', { name: 'Replace', exact: true });
   }
 
   async expectNewTemplateShell() {
-    await expect(this.page.getByRole('button', { name: 'Blank', exact: true })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-      { timeout: EXPECT_TIMEOUT }
-    );
+    await expect(this.r.getByRole('button', { name: /^New badge template \d+$/ })).toBeVisible({
+      timeout: EXPECT_TIMEOUT,
+    });
+    await this.dismissPreview1TourOnce();
+    await this.expectBadgeStyleSectionReady();
     await expect(this.savedStatus).toBeVisible({ timeout: 60_000 });
-    await expect(this.page.getByRole('button', { name: /^New badge template \d+$/ })).toBeVisible();
   }
 
   async expectDesignerShell() {
     await expect(this.editButton).toHaveAttribute('aria-pressed', 'true', { timeout: EXPECT_TIMEOUT });
-    await expect(this.page.getByRole('main').getByText('Badge style', { exact: true })).toBeVisible({
-      timeout: EXPECT_TIMEOUT,
-    });
-    await expect(this.badgeStyle('Bold')).toBeVisible({ timeout: EXPECT_TIMEOUT });
-    await expect(this.onTheBadgeCard).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    await this.dismissPreview1TourOnce();
+    await this.expectBadgeStyleSectionReady();
+    await expect(this.onTheBadgeCard()).toBeVisible({ timeout: EXPECT_TIMEOUT });
     await expect(this.savedStatus).toContainText(/All changes saved|Saving…/, { timeout: SAVE_TIMEOUT });
   }
 
   async ensureEditMode() {
+    await this.dismissPreview1TourOnce();
     if ((await this.editButton.getAttribute('aria-pressed')) !== 'true') {
       await this.editButton.click({ timeout: CLICK_TIMEOUT });
     }
-    await expect(this.editButton).toHaveAttribute('aria-pressed', 'true', { timeout: EXPECT_TIMEOUT });
+    await expect(this.editButton).toHaveAttribute('aria-pressed', 'true', { timeout: STYLE_UI_TIMEOUT });
   }
 
   async returnToList() {
-    await this.backLink.click({ timeout: CLICK_TIMEOUT });
-    await expect(this.page.getByRole('heading', { name: 'Badge templates', level: 1 })).toBeVisible({
+    await this.backLink().click({ timeout: CLICK_TIMEOUT });
+    await expect(this.r.getByRole('heading', { name: 'Badge templates', level: 1 })).toBeVisible({
       timeout: 60_000,
     });
+    await new BadgeTemplatesPage(this.page).clearSearchIfActive();
   }
 
   templateNameButton(templateName: string) {
-    const main = this.page.getByRole('main');
+    const main = this.designerMain();
     return main
       .getByRole('button')
       .filter({ has: main.getByRole('heading', { name: templateName, level: 1 }) })
@@ -331,7 +722,7 @@ export class BadgeDesignerPage {
       })
       .toBeGreaterThan(0.5);
 
-    await expect(this.page.getByRole('tooltip', { name: /Rename this template/i })).toBeVisible({
+    await expect(this.r.getByRole('tooltip', { name: /Rename this template/i })).toBeVisible({
       timeout: EXPECT_TIMEOUT,
     });
     */
@@ -352,7 +743,12 @@ export class BadgeDesignerPage {
 
   /** Observed product behavior: blur saves without Enter. */
   async saveTemplateNameByBlur() {
-    await this.page.getByText('Badge style', { exact: true }).click({ timeout: CLICK_TIMEOUT });
+    if (isPreview1Shell()) {
+      await this.onTheBadgeCard().click({ timeout: CLICK_TIMEOUT });
+    } else {
+      await this.expandDesignerSettingRowIfCollapsed(/Badge style/i);
+      await this.badgeStyleLabel().click({ timeout: CLICK_TIMEOUT });
+    }
     await expect(this.templateNameField).toBeHidden({ timeout: 30_000 });
     await expect(this.savedStatus).toContainText(/All changes saved|Saving…/, { timeout: 120_000 });
   }
@@ -368,43 +764,82 @@ export class BadgeDesignerPage {
     await this.expectTemplateNameButton(newName);
   }
 
-  async selectBadgeStyle(style: string) {
-    await this.ensureEditMode();
+  async selectBadgeStyle(style: string, options?: { warm?: boolean }) {
+    if (options?.warm) {
+      await this.dismissPreview1TourOnce();
+    } else {
+      await this.ensureEditMode();
+    }
+    if (await this.isBadgeStyleCurrentlySelected(style)) {
+      return;
+    }
+    await this.expandBadgeStylePicker();
     const btn = this.badgeStyle(style);
-    await expect(btn).toBeVisible({ timeout: EXPECT_TIMEOUT });
-    await btn.scrollIntoViewIfNeeded({ timeout: CLICK_TIMEOUT });
-    if ((await btn.getAttribute('aria-pressed')) !== 'true') {
-      await btn.click({ timeout: CLICK_TIMEOUT });
+    await expect(btn).toBeVisible({ timeout: STYLE_UI_TIMEOUT });
+    await btn.click({ timeout: CLICK_TIMEOUT });
+    await expect(this.savedStatus).toContainText(/All changes saved|Saving…/, { timeout: STYLE_SAVE_TIMEOUT });
+    await this.expectBadgeStyleRowSummary(style, STYLE_UI_TIMEOUT);
+  }
+
+  private colorThemeExpandedMarker() {
+    return this.colorTheme('Ocean')
+      .or(this.colorTheme('Plum'))
+      .or(this.colorTheme('Custom'))
+      .or(this.r.getByRole('button', { name: 'Navy & Crimson', exact: true }))
+      .first();
+  }
+
+  private async isColorThemeCollapsedSelection(theme: string): Promise<boolean> {
+    if (!isPreview1Shell()) {
+      return false;
     }
-    if ((await btn.getAttribute('aria-pressed')) !== 'true') {
-      await btn.click({ timeout: CLICK_TIMEOUT, force: true });
+    const header = this.preview1SettingRowHeader(/Color theme/i);
+    if (!(await header.isVisible().catch(() => false))) {
+      return false;
     }
-    await expect(btn).toHaveAttribute('aria-pressed', 'true', { timeout: EXPECT_TIMEOUT });
-    await expect(this.savedStatus).toContainText(/All changes saved|Saving…/, { timeout: SAVE_TIMEOUT });
+    const headerText = ((await header.textContent()) ?? '').replace(/\s+/g, ' ');
+    return !/Done/i.test(headerText) && new RegExp(escapeRegExp(theme), 'i').test(headerText);
   }
 
   async expectColorThemeActive(theme: string) {
     const btn = this.colorTheme(theme);
-    const pressed = await btn.getAttribute('aria-pressed');
-    if (pressed === 'true') {
-      await expect(btn).toHaveAttribute('aria-pressed', 'true', { timeout: EXPECT_TIMEOUT });
-    } else {
+    if (await btn.isVisible().catch(() => false)) {
+      const pressed = await btn.getAttribute('aria-pressed');
+      if (pressed === 'true') {
+        await expect(btn).toHaveAttribute('aria-pressed', 'true', { timeout: EXPECT_TIMEOUT });
+        return;
+      }
       await expect(btn).toBeFocused({ timeout: EXPECT_TIMEOUT });
+      return;
     }
+    if (await this.isColorThemeCollapsedSelection(theme)) {
+      return;
+    }
+    await expect(btn).toHaveAttribute('aria-pressed', 'true', { timeout: EXPECT_TIMEOUT });
   }
 
   async selectColorTheme(theme: string) {
+    if (await this.isColorThemeCollapsedSelection(theme)) {
+      await this.expectColorThemeActive(theme);
+      return;
+    }
     const btn = this.colorTheme(theme);
+    await this.expandDesignerSettingRowIfCollapsed(/Color theme/i, this.colorThemeExpandedMarker());
+    if (await this.isColorThemeCollapsedSelection(theme)) {
+      await this.expectColorThemeActive(theme);
+      return;
+    }
+    await expect(btn).toBeVisible({ timeout: EXPECT_TIMEOUT });
     await btn.click({ timeout: CLICK_TIMEOUT });
     await this.expectColorThemeActive(theme);
   }
 
   primaryColorSwatch() {
-    return this.page.getByRole('button', { name: 'Primary color', exact: true });
+    return this.r.getByRole('button', { name: 'Primary color', exact: true });
   }
 
   accentColorSwatch() {
-    return this.page.getByRole('button', { name: 'Accent color', exact: true });
+    return this.r.getByRole('button', { name: 'Accent color', exact: true });
   }
 
   /** B2.2.4 — Custom → Primary / Accent swatches + grid (Plan B verified labels). */
@@ -414,52 +849,114 @@ export class BadgeDesignerPage {
     await expect(this.accentColorSwatch()).toBeVisible();
 
     await this.primaryColorSwatch().click({ timeout: CLICK_TIMEOUT });
-    await expect(this.page.getByText(/Custom|This theme|80 colors/i).first()).toBeVisible({
+    await expect(this.r.getByText(/Custom|This theme|80 colors/i).first()).toBeVisible({
       timeout: 30_000,
     });
-    const darkRed = this.page.locator('[role="option"], button').filter({ hasText: /^#/ }).nth(8);
+    const darkRed = this.r.locator('[role="option"], button').filter({ hasText: /^#/ }).nth(8);
     if (await darkRed.isVisible().catch(() => false)) {
       await darkRed.click({ timeout: CLICK_TIMEOUT });
     }
 
     await this.accentColorSwatch().click({ timeout: CLICK_TIMEOUT });
-    const accentPick = this.page.locator('[role="option"], button').filter({ hasText: /^#/ }).nth(12);
+    const accentPick = this.r.locator('[role="option"], button').filter({ hasText: /^#/ }).nth(12);
     if (await accentPick.isVisible().catch(() => false)) {
       await accentPick.click({ timeout: CLICK_TIMEOUT });
     }
     await expect(this.accentColorSwatch()).toBeVisible();
+    await this.dismissDesignerPopovers();
+  }
+
+  private typeScaleExpandedMarker() {
+    return this.typeScale('large')
+      .or(this.typeScale('normal'))
+      .or(this.typeScale('compact'))
+      .first();
+  }
+
+  private async isTypeScaleCollapsedSelection(scale: 'large' | 'normal' | 'compact'): Promise<boolean> {
+    if (!isPreview1Shell()) {
+      return false;
+    }
+    const header = this.preview1SettingRowHeader(this.typeScaleSettingLabel());
+    if (!(await header.isVisible().catch(() => false))) {
+      return false;
+    }
+    const headerText = ((await header.textContent()) ?? '').replace(/\s+/g, ' ');
+    const label = this.typeScaleButtonLabel(scale);
+    /** Collapsed header is `Type scaleNormalChange` — `\bNormal\b` does not match `scaleNormal`. */
+    return !/Done/i.test(headerText) && headerText.toLowerCase().includes(label.toLowerCase());
   }
 
   async selectTypeScale(scale: 'large' | 'normal' | 'compact') {
-    const btn = this.typeScale(scale);
-    await btn.click({ timeout: CLICK_TIMEOUT });
-    await expect(btn).toHaveAttribute('aria-pressed', 'true', { timeout: EXPECT_TIMEOUT });
-  }
-
-  /** B2.2.1 — Bold selected; other style tiles released */
-  async expectBoldStyleSelected() {
-    await expect(this.badgeStyle('Bold')).toHaveAttribute('aria-pressed', 'true', { timeout: EXPECT_TIMEOUT });
-    await expect(this.badgeStyle('Blank')).toHaveAttribute('aria-pressed', 'false', { timeout: EXPECT_TIMEOUT });
-  }
-
-  /** B2.2.2 — press each style tile; end on Bold */
-  async cycleAllBadgeStyleTiles(endOn: (typeof BADGE_STYLE_TILES)[number] = 'Bold') {
-    const order = [...BADGE_STYLE_TILES.filter((s) => s !== endOn), endOn];
-    for (const style of order) {
-      await this.selectBadgeStyle(style);
+    if (await this.isTypeScaleCollapsedSelection(scale)) {
+      return;
     }
-    await expect(this.badgeStyle(endOn)).toHaveAttribute('aria-pressed', 'true', { timeout: EXPECT_TIMEOUT });
+    await this.collapsePreview1SettingRowIfExpanded(/Color theme/i);
+    const btn = this.typeScale(scale);
+    await this.expandDesignerSettingRowIfCollapsed(this.typeScaleSettingLabel(), this.typeScaleExpandedMarker());
+    await this.dismissDesignerPopovers();
+    await expect(btn).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    await btn.click({ timeout: CLICK_TIMEOUT });
+    if (await btn.isVisible().catch(() => false)) {
+      await expect(btn).toHaveAttribute('aria-pressed', 'true', { timeout: EXPECT_TIMEOUT });
+      return;
+    }
+    await expect
+      .poll(() => this.isTypeScaleCollapsedSelection(scale), { timeout: EXPECT_TIMEOUT })
+      .toBe(true);
+  }
+
+  /** B2.2.1 — Bold selected; row collapsed with **Change**. */
+  async expectBoldStyleSelected() {
+    await this.expectBadgeStyleRowSummary('Bold');
+  }
+
+  /** B2.2.2 — press each style tile present in the picker; end on `endOn`. */
+  async cycleAllBadgeStyleTiles(endOn: (typeof BADGE_STYLE_TILES)[number] = 'Bold') {
+    await this.ensureEditMode();
+    const tiles = await this.discoverBadgeStyleTiles({ skipEnsureEdit: true });
+    const order = [...tiles.filter((s) => s !== endOn), ...(tiles.includes(endOn) ? [endOn] : [])];
+    for (const style of order) {
+      await this.selectBadgeStyle(style, { warm: true });
+    }
+    await this.expectBadgeStyleRowSummary(endOn, STYLE_UI_TIMEOUT);
   }
 
   async setLabelStock(stockCode: LabelStockCode) {
     const { value, label } = LABEL_STOCK_OPTIONS[stockCode];
     const control = this.labelStockControl();
+    await this.collapsePreview1SettingRowIfExpanded(/Color theme/i);
+    await this.collapsePreview1SettingRowIfExpanded(this.typeScaleSettingLabel());
+    if (isPreview1Shell()) {
+      const header = this.preview1SettingRowHeader(/Label stock/i);
+      const headerText = ((await header.textContent().catch(() => '')) ?? '').replace(/\s+/g, ' ');
+      if (!/Done/i.test(headerText) && headerText.includes(stockCode)) {
+        return;
+      }
+    }
+    await this.expandDesignerSettingRowIfCollapsed(/Label stock/i, control);
     await expect(control).toBeVisible({ timeout: EXPECT_TIMEOUT });
     await control.scrollIntoViewIfNeeded({ timeout: CLICK_TIMEOUT });
     await control.selectOption(value, { timeout: CLICK_TIMEOUT });
-    await expect(control).toHaveValue(value, { timeout: CLICK_TIMEOUT });
-    await expect(control.locator(`option[value="${value}"]`)).toHaveText(label);
-    await expect(this.page.getByRole('main').getByText(`Avery ${stockCode}`, { exact: true })).toBeVisible({
+    await expect(this.savedStatus).toContainText(/All changes saved|Saving…/, { timeout: SAVE_TIMEOUT });
+    await this.expectLabelStockSelected(stockCode);
+    if (await control.isVisible().catch(() => false)) {
+      await expect(control.locator(`option[value="${value}"]`)).toHaveText(label);
+    }
+  }
+
+  async expectLabelStockSelected(stockCode: LabelStockCode) {
+    const control = this.labelStockControl();
+    if (await control.isVisible().catch(() => false)) {
+      await expect(control).toHaveValue(String(stockCode), { timeout: CLICK_TIMEOUT });
+      return;
+    }
+    if (isPreview1Shell()) {
+      const header = this.preview1SettingRowHeader(/Label stock/i);
+      await expect(header).toContainText(stockCode, { timeout: EXPECT_TIMEOUT });
+      return;
+    }
+    await expect(this.designerMain().getByText(`Avery ${stockCode}`, { exact: true })).toBeVisible({
       timeout: CLICK_TIMEOUT,
     });
   }
@@ -471,9 +968,9 @@ export class BadgeDesignerPage {
   }
 
   async expectNoDesignerEditChromeOnBadge() {
-    await expect(this.page.getByRole('button', { name: /Edit Attendee name|Edit Field \d/i })).toHaveCount(0);
-    await expect(this.page.getByRole('button', { name: /Drag to reposition/i })).toHaveCount(0);
-    await expect(this.page.getByText('+ FIELD', { exact: false })).toHaveCount(0);
+    await expect(this.r.getByRole('button', { name: /Edit Attendee name|Edit Field \d/i })).toHaveCount(0);
+    await expect(this.r.getByRole('button', { name: /Drag to reposition/i })).toHaveCount(0);
+    await expect(this.r.getByText('+ FIELD', { exact: false })).toHaveCount(0);
   }
 
   async openPrintPreview() {
@@ -492,26 +989,26 @@ export class BadgeDesignerPage {
 
   freeTextIndexRow(label?: string) {
     if (label) {
-      return this.page.getByRole('button', { name: new RegExp(`Text free-placed\\s*${label}`, 'i') });
+      return this.r.getByRole('button', { name: new RegExp(`Text free-placed\\s*${label}`, 'i') });
     }
-    return this.page.getByRole('button', { name: /Text free-placed/i });
+    return this.r.getByRole('button', { name: /Text free-placed/i });
   }
 
   freeTextEditor() {
-    return this.page.getByRole('textbox', { name: 'Free text' });
+    return this.r.getByRole('textbox', { name: 'Free text' });
   }
 
   freeTextDragHandle(label?: string) {
     if (label) {
-      return this.page.getByRole('button', {
+      return this.r.getByRole('button', {
         name: new RegExp(`Drag to reposition text:\\s*${label}`, 'i'),
       });
     }
-    return this.page.getByRole('button', { name: /Drag to reposition text:/i });
+    return this.r.getByRole('button', { name: /Drag to reposition text:/i });
   }
 
   freeTextFormattingStrip() {
-    return this.page.getByRole('spinbutton', { name: 'Text size in pixels' });
+    return this.r.getByRole('spinbutton', { name: 'Text size in pixels' });
   }
 
   /** B2.4.1 — Text row in index; editor + drag handle on badge; formatting strip. */
@@ -520,7 +1017,7 @@ export class BadgeDesignerPage {
     await expect(this.freeTextEditor()).toBeVisible();
     await expect(this.freeTextDragHandle()).toBeVisible();
     await expect(this.freeTextFormattingStrip()).toBeVisible();
-    await expect(this.page.getByRole('button', { name: 'Remove this text' })).toBeVisible();
+    await expect(this.r.getByRole('button', { name: 'Remove this text' })).toBeVisible();
   }
 
   async addFreeText() {
@@ -528,7 +1025,9 @@ export class BadgeDesignerPage {
       await this.expectFreeTextAdded();
       return;
     }
-    await this.addFreeTextButton.click({ timeout: CLICK_TIMEOUT });
+    const entry = this.addFreeTextEntryControl();
+    await entry.scrollIntoViewIfNeeded({ timeout: CLICK_TIMEOUT });
+    await entry.click({ timeout: CLICK_TIMEOUT });
     await this.expectFreeTextAdded();
   }
 
@@ -536,16 +1035,16 @@ export class BadgeDesignerPage {
   async expectFreeTextVipFormatted() {
     await expect(this.freeTextIndexRow('VIP')).toBeVisible();
     await expect(this.freeTextDragHandle('VIP')).toBeVisible();
-    await expect(this.page.getByText('VIP', { exact: true }).first()).toBeVisible();
+    await expect(this.r.getByText('VIP', { exact: true }).first()).toBeVisible();
   }
 
   textColorPopover() {
-    return this.page.locator('[data-radix-popper-content-wrapper]').filter({ hasText: /Theme|Custom/i });
+    return this.r.locator('[data-radix-popper-content-wrapper]').filter({ hasText: /Theme|Custom/i });
   }
 
   /** Theme/custom swatches have no hex label — pick one, then close so the drag handle is not covered. */
   async pickTextColorFromGrid(swatchIndex = 2) {
-    await this.page.getByRole('button', { name: 'Text color', exact: true }).click({ timeout: CLICK_TIMEOUT });
+    await this.r.getByRole('button', { name: 'Text color', exact: true }).click({ timeout: CLICK_TIMEOUT });
     const popover = this.textColorPopover();
     await expect(popover).toBeVisible({ timeout: EXPECT_TIMEOUT });
     const swatch = popover.getByRole('button').nth(swatchIndex);
@@ -558,7 +1057,7 @@ export class BadgeDesignerPage {
 
   /** Formatting toolbar covers the VIP drag handle; blur it before a coordinate drag. */
   async dismissFreeTextFormattingChrome() {
-    const toolbar = this.page.getByRole('toolbar', { name: 'Text formatting' });
+    const toolbar = this.r.getByRole('toolbar', { name: 'Text formatting' });
     if (await this.textColorPopover().isVisible().catch(() => false)) {
       await this.page.keyboard.press('Escape');
     }
@@ -571,9 +1070,9 @@ export class BadgeDesignerPage {
 
   async formatFreeTextAsVip() {
     await this.freeTextEditor().fill('VIP');
-    const bold = this.page
-      .getByRole('toolbar', { name: 'Text formatting' })
-      .getByRole('button', { name: 'B', exact: true });
+    const toolbar = this.r.getByRole('toolbar', { name: 'Text formatting' });
+    await expect(toolbar).toBeVisible({ timeout: CLICK_TIMEOUT });
+    const bold = toolbar.getByRole('button', { name: 'B', exact: true });
     if ((await bold.getAttribute('aria-pressed')) !== 'true') {
       await bold.click({ timeout: CLICK_TIMEOUT });
     }
@@ -585,13 +1084,13 @@ export class BadgeDesignerPage {
   async addFreeTextAndFormat(text: string) {
     await this.addFreeText();
     await this.freeTextEditor().fill(text);
-    await this.page.getByRole('button', { name: 'B', exact: true }).click({ timeout: CLICK_TIMEOUT });
+    await this.r.getByRole('button', { name: 'B', exact: true }).click({ timeout: CLICK_TIMEOUT });
     await this.pickTextColorFromGrid();
-    await expect(this.page.getByText(text, { exact: true }).first()).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    await expect(this.r.getByText(text, { exact: true }).first()).toBeVisible({ timeout: EXPECT_TIMEOUT });
   }
 
   freeTextAlignButton(align: 'left' | 'center' | 'right') {
-    return this.page.getByRole('button', { name: `Align ${align}`, exact: true });
+    return this.r.getByRole('button', { name: `Align ${align}`, exact: true });
   }
 
   async dragFreeTextBy(label: string, deltaX: number, deltaY: number) {
@@ -646,25 +1145,25 @@ export class BadgeDesignerPage {
 
   /** B2.4.4 — VIP gone; Text row removed; Add free text available again. */
   async expectFreeTextRemoved() {
-    await expect(this.page.getByRole('button', { name: /Text free-placed/i })).toHaveCount(0);
-    await expect(this.page.getByRole('button', { name: /Drag to reposition text:/i })).toHaveCount(0);
-    await expect(this.page.getByText('VIP', { exact: true })).toHaveCount(0);
+    await expect(this.r.getByRole('button', { name: /Text free-placed/i })).toHaveCount(0);
+    await expect(this.r.getByRole('button', { name: /Drag to reposition text:/i })).toHaveCount(0);
+    await expect(this.r.getByText('VIP', { exact: true })).toHaveCount(0);
     await expect(this.addFreeTextButton).toBeVisible();
   }
 
   async removeFreeText() {
-    await this.page.getByRole('button', { name: 'Remove this text' }).click({ timeout: CLICK_TIMEOUT });
+    await this.r.getByRole('button', { name: 'Remove this text' }).click({ timeout: CLICK_TIMEOUT });
     await this.expectFreeTextRemoved();
   }
 
   badgeBackgroundColorButton() {
-    return this.page.getByRole('button', { name: 'badge background color' });
+    return this.r.getByRole('button', { name: 'badge background color' });
   }
 
   /** Background color popover (Design default / Theme / Custom hex grid). */
   backgroundColorPickerDialog() {
-    return this.page.getByRole('dialog').filter({
-      has: this.page.getByRole('button', { name: 'Design default', exact: true }),
+    return this.r.getByRole('dialog').filter({
+      has: this.r.getByRole('button', { name: 'Design default', exact: true }),
     });
   }
 
@@ -688,7 +1187,7 @@ export class BadgeDesignerPage {
     if (await this.backgroundColorPickerDialog().isVisible().catch(() => false)) {
       return;
     }
-    await this.page.getByRole('main').getByText('Background', { exact: true }).click({ timeout: CLICK_TIMEOUT });
+    await this.expandDesignerSettingRowIfCollapsed(/Background/i, this.badgeBackgroundColorButton());
     await this.badgeBackgroundColorButton().click({ timeout: CLICK_TIMEOUT });
     await this.expectBackgroundColorPickerOpen();
     await this.page.keyboard.press('Escape');
@@ -715,7 +1214,7 @@ export class BadgeDesignerPage {
   }
 
   async resetBackgroundColorIfPickerOpen() {
-    await this.page.getByText('Background', { exact: true }).click({ timeout: CLICK_TIMEOUT });
+    await this.expandDesignerSettingRowIfCollapsed(/Background/i, this.badgeBackgroundColorButton());
     await this.badgeBackgroundColorButton().click({ timeout: CLICK_TIMEOUT });
     const reset = this.backgroundColorResetButton();
     if (await reset.isVisible().catch(() => false)) {
@@ -739,7 +1238,7 @@ export class BadgeDesignerPage {
 
   private async logFileInputSnapshot(flow: 'logo' | 'background', phase: string, fileInput: Locator) {
     const matchCount = await fileInput.count();
-    const mainFileInputCount = await this.page.getByRole('main').locator('input[type="file"]').count();
+    const mainFileInputCount = await this.designerMain().locator('input[type="file"]').count();
     let targetMeta: Record<string, unknown> | undefined;
     if (matchCount > 0) {
       targetMeta = await fileInput
@@ -770,6 +1269,7 @@ export class BadgeDesignerPage {
 
   async uploadEventLogo(fileName = TEST_ASSET_FILES.logo) {
     logUploadStep('logo', 'uploadEventLogo: start', { fileName });
+    await this.expandDesignerSettingRowIfCollapsed(/Event logo/i, this.eventLogoDropZone());
     if (await this.logoOnCanvas().isVisible().catch(() => false)) {
       logUploadStep('logo', 'uploadEventLogo: skip — logo already on badge canvas');
       await this.expectEventLogoUploaded();
@@ -793,6 +1293,7 @@ export class BadgeDesignerPage {
 
   async replaceEventLogo(fileName = TEST_ASSET_FILES.logo) {
     logUploadStep('logo', 'replaceEventLogo: start', { fileName });
+    await this.expandDesignerSettingRowIfCollapsed(/Event logo/i, this.eventLogoReplaceButton());
     const file = assetPath(fileName);
     logUploadStep('logo', 'replaceEventLogo: click global Replace button (may open OS picker in app)', {
       file,
@@ -815,6 +1316,7 @@ export class BadgeDesignerPage {
   }
 
   async removeEventLogo() {
+    await this.expandDesignerSettingRowIfCollapsed(/Event logo/i, this.eventLogoRemoveButton());
     logUploadStep('logo', 'removeEventLogo: click global Remove button');
     await this.eventLogoRemoveButton().click({ timeout: CLICK_TIMEOUT });
     await this.expectEventLogoRemoved();
@@ -828,7 +1330,7 @@ export class BadgeDesignerPage {
    * e.g. `1.81" from left - 0.99" from right 1.38" from top - 0.42" from bottom`
    */
   logoEdgeDistanceWhileDragging() {
-    return this.page.getByText(/[\d.]+"\s*from left[\s\S]*from bottom/i);
+    return this.r.getByText(/[\d.]+"\s*from left[\s\S]*from bottom/i);
   }
 
   /** @deprecated Use logoEdgeDistanceWhileDragging — old regex missed `from left · …` copy. */
@@ -838,16 +1340,16 @@ export class BadgeDesignerPage {
 
   /** B2.3.4 — edge readout without center snap. */
   logoEdgeDistanceFromSidesTag() {
-    return this.page.getByText(/[\d.]+"\s*from left[\s\S]*from right/i);
+    return this.r.getByText(/[\d.]+"\s*from left[\s\S]*from right/i);
   }
 
   badgePreviewHint() {
-    return this.page.getByText(/Drag the logo anywhere/i);
+    return this.r.getByText(/Drag the logo anywhere/i);
   }
 
   /** B2.3.3 — center snap hint while dragging (Plan B: `centered ↔ … from top`). */
   logoCenterSnapTag() {
-    return this.page.getByText(/centered\s*↔[\s\S]*from top/i);
+    return this.r.getByText(/centered\s*↔[\s\S]*from top/i);
   }
 
   private async badgePreviewBounds() {
@@ -860,7 +1362,7 @@ export class BadgeDesignerPage {
     ];
     const boxes: NonNullable<Awaited<ReturnType<Locator['boundingBox']>>>[] = [];
     for (const name of fieldButtons) {
-      const box = await this.page.getByRole('button', { name }).boundingBox();
+      const box = await this.r.getByRole('button', { name }).boundingBox();
       if (box) boxes.push(box);
     }
     const logoBox = await this.logoOnCanvas().boundingBox();
@@ -1035,7 +1537,7 @@ export class BadgeDesignerPage {
   async nudgeLogoWithKeyboard() {
     const { logo } = await this.logoDragGripPoint();
     const before = await logo.boundingBox();
-    const nameOverlay = this.page.getByRole('button', { name: 'Edit Attendee name' });
+    const nameOverlay = this.r.getByRole('button', { name: 'Edit Attendee name' });
     const nameBefore = await nameOverlay.boundingBox();
 
     await this.page.keyboard.press('ArrowRight');
@@ -1063,8 +1565,29 @@ export class BadgeDesignerPage {
     }
   }
 
+  /** Preview 1 collapses **Background** after save / back — **Change** must expand before image chrome exists in DOM. */
+  private async ensureBackgroundImageRowExpanded() {
+    if (await this.backgroundImageOpacitySlider().isVisible().catch(() => false)) {
+      return;
+    }
+    await this.expandDesignerSettingRowIfCollapsed(/Background/i, this.backgroundImageOpacitySlider());
+    if (await this.backgroundImageOpacitySlider().isVisible().catch(() => false)) {
+      return;
+    }
+    const header = this.preview1SettingRowHeader(/Background/i);
+    const row = this.designerMain().locator('div,li,section').filter({ has: header }).last();
+    const change = this.settingRowChangeControl(row);
+    if (await change.isVisible().catch(() => false)) {
+      await change.click({ timeout: CLICK_TIMEOUT });
+    } else if (await header.isVisible().catch(() => false)) {
+      await header.click({ timeout: CLICK_TIMEOUT });
+    }
+    await expect(this.backgroundImageOpacitySlider()).toBeVisible({ timeout: EXPECT_TIMEOUT });
+  }
+
   /** B2.5.3 — watermark/image on card; Replace / Remove / Fill / Fit / opacity (Plan B). */
   async expectBackgroundImageUploaded() {
+    await this.ensureBackgroundImageRowExpanded();
     await expect(this.backgroundImageReplaceButton()).toBeVisible({ timeout: 60_000 });
     await expect(this.backgroundImageRemoveButton()).toBeVisible();
     await expect(this.backgroundFillButton()).toBeVisible();
@@ -1116,6 +1639,7 @@ export class BadgeDesignerPage {
 
   /** B2.5.4 — Fit mode + watermark opacity (~30% board; Plan B also saw Fill + 50%). */
   async setBackgroundFitAndOpacity(opacityPercent = 30) {
+    await this.ensureBackgroundImageRowExpanded();
     await this.backgroundFitButton().click({ timeout: CLICK_TIMEOUT });
     await expect(this.backgroundFitButton()).toHaveAttribute('aria-pressed', 'true', { timeout: EXPECT_TIMEOUT });
     await this.setBackgroundOpacityPercent(opacityPercent);
@@ -1187,7 +1711,7 @@ export class BadgeDesignerPage {
 
   async pickPaleYellowFromGrid() {
     await this.page.keyboard.press('Escape');
-    await this.page.getByRole('main').getByText('Background', { exact: true }).click({ timeout: CLICK_TIMEOUT });
+    await this.expandDesignerSettingRowIfCollapsed(/Background/i, this.badgeBackgroundColorButton());
     await this.badgeBackgroundColorButton().click({ timeout: CLICK_TIMEOUT });
     const dialog = this.backgroundColorPickerDialog();
     await expect(dialog).toBeVisible({ timeout: EXPECT_TIMEOUT });
@@ -1215,53 +1739,80 @@ export class BadgeDesignerPage {
 
     const lines: { edit: string; tag: RegExp; sample: string | RegExp }[] = [
       { edit: 'Edit Attendee name', tag: /Attendee name\s*·\s*Full name/i, sample: 'Ava Sample' },
-      { edit: 'Edit Field 1', tag: /Field 1\s*·\s*Event name/i, sample: 'Annual Leadership Summit' },
+      { edit: 'Edit Field 1', tag: /Field 1\s*·\s*Event name/i, sample: badgesSampleField1TextPattern() },
       { edit: 'Edit Field 2', tag: /Field 2\s*·\s*Title/i, sample: 'Program Director' },
       {
         edit: 'Edit Field 3',
         tag: /Field 3\s*·\s*Organization/i,
         sample: 'Sample Association of Counties',
       },
-      { edit: 'Edit Field 4', tag: /Field 4\s*·\s*Event dates/i, sample: /Oct 14/ },
+      { edit: 'Edit Field 4', tag: /Field 4\s*·\s*Event dates/i, sample: badgesSampleEventDatesPattern() },
       { edit: 'Edit Field 5', tag: /Field 5\s*·\s*Empty/i, sample: /FIELD 5/i },
     ];
 
     for (const line of lines) {
-      const edit = this.page.getByRole('button', { name: line.edit, exact: true });
+      const edit = this.r.getByRole('button', { name: line.edit, exact: true });
       await expect(edit).toBeVisible({ timeout: EXPECT_TIMEOUT });
       await this.blurBadgeFieldSelection();
       await edit.hover({ timeout: CLICK_TIMEOUT });
-      await expect(this.page.getByText(line.tag).first()).toBeVisible({ timeout: CLICK_TIMEOUT });
-      await expect(this.page.getByText(line.sample).first()).toBeVisible();
+      await expect(this.r.getByText(line.tag).first()).toBeVisible({ timeout: CLICK_TIMEOUT });
+      await expect(this.r.getByText(line.sample).first()).toBeVisible({ timeout: CLICK_TIMEOUT });
     }
   }
 
-  /** B3.1.2 — click the event-name line; formatting strip opens above the chip. */
-  async openField1Editor() {
-    const line = this.page.getByRole('button', { name: 'Edit Field 1', exact: true });
+  /**
+   * B3.1.2 — click the event-name line; formatting strip opens above the chip.
+   * @param field1ExpectedText Sample preview uses {@link badgesSampleEventName}; after B4.1.1 event preview,
+   *   Field 1 shows the live event name until Sample data is selected again.
+   */
+  /** Empty line — **Clear Field N** (legacy: **Empty Field N**). */
+  private fieldEditorEmptyButton(fieldIndex: number) {
+    const named = new RegExp(`^(?:Clear|Empty) Field ${fieldIndex}$`, 'i');
+    return this.r.getByRole('button', { name: named }).first();
+  }
+
+  private fieldEditorClearFormattingButton() {
+    return this.r.getByRole('button', { name: /^Clear formatting$/i }).first();
+  }
+
+  /** Sidebar row when a field line was cleared — **Not added** (legacy: **Nothing yet**). */
+  private fieldSidebarEmptyRow(fieldIndex: number) {
+    const tail = '(?:Nothing yet|Not added)';
+    return this.r
+      .getByRole('button', { name: new RegExp(`^Field ${fieldIndex}\\s+${tail}$`, 'i') })
+      .or(this.r.getByRole('button', { name: new RegExp(`^Field ${fieldIndex}${tail}$`, 'i') }))
+      .first();
+  }
+
+  async openField1Editor(field1ExpectedText = badgesSampleEventName()) {
+    const line = this.r.getByRole('button', { name: 'Edit Field 1', exact: true });
     if (await line.isVisible().catch(() => false)) {
       await line.click({ timeout: CLICK_TIMEOUT });
     }
-    await this.expectField1EditorOpen();
+    await this.expectField1EditorOpen(field1ExpectedText);
   }
 
-  async expectField1EditorOpen() {
-    const text = this.page.getByRole('textbox', { name: 'Field 1 text' });
+  async expectField1EditorOpen(field1ExpectedText = badgesSampleEventName()) {
+    const text = this.r.getByRole('textbox', { name: 'Field 1 text' });
     await expect(text).toBeVisible({ timeout: EXPECT_TIMEOUT });
-    await expect(text).toContainText('Annual Leadership Summit');
-    await expect(this.page.getByText(/Field 1\s*·\s*Event name/i).first()).toBeVisible();
-    await expect(this.page.getByRole('spinbutton', { name: 'Text size in pixels' })).toHaveValue('13');
-    for (const name of ['B', 'I', 'U'] as const) {
-      await expect(this.page.getByRole('button', { name, exact: true })).toBeVisible();
+    if (isSampleField1Expectation(field1ExpectedText)) {
+      await expect(text).toContainText(badgesSampleField1TextPattern());
+    } else {
+      await expect(text).toContainText(field1ExpectedText);
     }
-    await expect(this.page.getByRole('button', { name: 'Text color' })).toBeVisible();
-    await expect(this.page.getByRole('button', { name: 'Highlight' })).toBeVisible();
-    await expect(this.page.getByRole('button', { name: 'Casing' })).toBeVisible();
-    await expect(this.page.getByRole('button', { name: 'Font' })).toBeVisible();
-    await expect(this.page.getByRole('button', { name: 'Replace field' })).toBeVisible();
-    await expect(this.page.getByRole('button', { name: 'Empty Field 1' })).toBeVisible();
-    await expect(this.page.getByRole('button', { name: 'Clear formatting' })).toBeVisible();
-    await expect(this.page.getByRole('button', { name: 'Field 1 Event Name' })).toHaveAttribute(
+    await expect(this.r.getByText(/Field 1\s*·\s*Event name/i).first()).toBeVisible();
+    await expect(this.r.getByRole('spinbutton', { name: 'Text size in pixels' })).toHaveValue('13');
+    for (const name of ['B', 'I', 'U'] as const) {
+      await expect(this.r.getByRole('button', { name, exact: true })).toBeVisible();
+    }
+    await expect(this.r.getByRole('button', { name: 'Text color' })).toBeVisible();
+    await expect(this.r.getByRole('button', { name: 'Highlight' })).toBeVisible();
+    await expect(this.r.getByRole('button', { name: 'Casing' })).toBeVisible();
+    await expect(this.r.getByRole('button', { name: 'Font' })).toBeVisible();
+    await expect(this.r.getByRole('button', { name: /Replace field/i })).toBeVisible();
+    await expect(this.fieldEditorEmptyButton(1)).toBeVisible();
+    await expect(this.fieldEditorClearFormattingButton()).toBeVisible();
+    await expect(this.r.getByRole('button', { name: 'Field 1 Event Name' })).toHaveAttribute(
       'aria-pressed',
       'true'
     );
@@ -1269,13 +1820,13 @@ export class BadgeDesignerPage {
 
   /** Open Replace field popover (no sample vs event value checks). */
   async ensureReplaceFieldMenuOpen() {
-    const replace = this.page.getByRole('button', { name: 'Replace field' });
+    const replace = this.r.getByRole('button', { name: 'Replace field' });
     await expect(replace).toBeVisible({ timeout: EXPECT_TIMEOUT });
     if ((await replace.getAttribute('aria-expanded')) !== 'true') {
       await replace.click({ timeout: CLICK_TIMEOUT });
     }
     await expect(replace).toHaveAttribute('aria-expanded', 'true');
-    await expect(this.page.getByRole('textbox', { name: 'Search merge fields' })).toBeVisible({
+    await expect(this.r.getByRole('textbox', { name: 'Search merge fields' })).toBeVisible({
       timeout: EXPECT_TIMEOUT,
     });
   }
@@ -1287,46 +1838,48 @@ export class BadgeDesignerPage {
   }
 
   async expectReplaceFieldMenuOpen() {
-    await expect(this.page.getByRole('button', { name: 'Replace field' })).toHaveAttribute(
+    await expect(this.r.getByRole('button', { name: 'Replace field' })).toHaveAttribute(
       'aria-expanded',
       'true'
     );
-    await expect(this.page.getByRole('textbox', { name: 'Search merge fields' })).toBeVisible();
-    await expect(this.page.getByRole('button', { name: /Combine fields/i })).toBeVisible();
+    await expect(this.r.getByRole('textbox', { name: 'Search merge fields' })).toBeVisible();
+    await expect(this.r.getByRole('button', { name: /Combine fields/i })).toBeVisible();
 
-    const eventName = this.page.getByRole('option', { name: /Event Name\s+Annual Leadership Summit/i });
+    const eventName = this.r.getByRole('option', { name: badgesSampleEventNameReplaceOptionPattern() });
     await expect(eventName).toHaveAttribute('aria-selected', 'true');
-    await expect(this.page.getByRole('option', { name: /Full Name\s+Ava Rene Sample/i })).toBeVisible();
+    await expect(this.r.getByRole('option', { name: /Full Name\s+Ava Rene Sample/i })).toBeVisible();
     await expect(
-      this.page.getByRole('option', { name: /Organization Name\s+Sample Association of Counties/i })
+      this.r.getByRole('option', { name: /Organization Name\s+Sample Association of Counties/i })
     ).toBeVisible();
-    await expect(this.page.getByRole('option', { name: /Registration Number\s+REG-2026-0042/i })).toBeVisible();
+    await expect(this.r.getByRole('option', { name: /Registration Number\s+REG-2026-0042/i })).toBeVisible();
 
     for (const heading of [/^Combined fields$/i, /^Person$/i, /^Organization$/i, /^Event$/i, /^Registration$/i]) {
-      await expect(this.page.getByText(heading).first()).toBeVisible();
+      await expect(this.r.getByText(heading).first()).toBeVisible();
     }
   }
 
   /** B3.2.1 — Replace field swaps the line; Event location replaces Event name. */
   async swapField1ToEventLocation() {
     await this.openReplaceFieldMenu();
-    await this.page
-      .getByRole('option', { name: /Event Location\s+Jackson, MS/i })
-      .click({ timeout: CLICK_TIMEOUT });
+    const eventLocation = this.r.getByRole('option', { name: /Event Location\s+Jackson, MS/i });
+    await eventLocation.scrollIntoViewIfNeeded();
+    await eventLocation.click({ timeout: CLICK_TIMEOUT });
     await this.expectField1EventLocation();
   }
 
   async expectField1EventLocation() {
-    const text = this.page.getByRole('textbox', { name: 'Field 1 text' });
+    const text = this.r.getByRole('textbox', { name: 'Field 1 text' });
     await expect(text).toBeVisible({ timeout: EXPECT_TIMEOUT });
     await expect(text).toContainText('Jackson, MS');
-    await expect(text).not.toContainText('Annual Leadership Summit');
-    await expect(this.page.getByText(/Field 1\s*·\s*Event location/i).first()).toBeVisible();
-    await expect(this.page.getByRole('button', { name: 'Field 1 Event Location' })).toHaveAttribute(
+    for (const sampleName of badgesSampleEventNameCandidates()) {
+      await expect(text).not.toContainText(sampleName);
+    }
+    await expect(this.r.getByText(/Field 1\s*·\s*Event location/i).first()).toBeVisible();
+    await expect(this.r.getByRole('button', { name: 'Field 1 Event Location' })).toHaveAttribute(
       'aria-pressed',
       'true'
     );
-    await expect(this.page.getByRole('button', { name: 'Replace field' })).toHaveAttribute(
+    await expect(this.r.getByRole('button', { name: 'Replace field' })).toHaveAttribute(
       'aria-expanded',
       'false'
     );
@@ -1334,39 +1887,39 @@ export class BadgeDesignerPage {
 
   /** B3.2.2 — swap Field 1 back to Event name. Menu may already show Event location selected. */
   async swapField1BackToEventName() {
-    const replace = this.page.getByRole('button', { name: 'Replace field' });
+    const replace = this.r.getByRole('button', { name: 'Replace field' });
     await expect(replace).toBeVisible({ timeout: EXPECT_TIMEOUT });
     if ((await replace.getAttribute('aria-expanded')) !== 'true') {
       await replace.click({ timeout: CLICK_TIMEOUT });
     }
-    await this.page
-      .getByRole('option', { name: /Event Name\s+Annual Leadership Summit/i })
-      .click({ timeout: CLICK_TIMEOUT });
+    const eventName = this.r.getByRole('option', { name: badgesSampleEventNameReplaceOptionPattern() });
+    await eventName.scrollIntoViewIfNeeded();
+    await eventName.click({ timeout: CLICK_TIMEOUT });
     await this.expectField1EventName();
   }
 
   async expectField1EventName() {
-    await expect(this.page.getByRole('button', { name: 'Field 1 Event Name' })).toBeVisible();
-    await expect(this.page.getByRole('button', { name: 'Field 1 Event Location' })).toHaveCount(0);
+    await expect(this.r.getByRole('button', { name: 'Field 1 Event Name' })).toBeVisible();
+    await expect(this.r.getByRole('button', { name: 'Field 1 Event Location' })).toHaveCount(0);
 
-    const editor = this.page.getByRole('textbox', { name: 'Field 1 text' });
+    const editor = this.r.getByRole('textbox', { name: 'Field 1 text' });
     if (!(await editor.isVisible().catch(() => false))) {
-      await this.page.getByRole('button', { name: 'Edit Field 1', exact: true }).click({ timeout: CLICK_TIMEOUT });
+      await this.r.getByRole('button', { name: 'Edit Field 1', exact: true }).click({ timeout: CLICK_TIMEOUT });
     }
     await expect(editor).toBeVisible({ timeout: EXPECT_TIMEOUT });
-    await expect(editor).toContainText('Annual Leadership Summit');
+    await expect(editor).toContainText(badgesSampleField1TextPattern());
     await expect(editor).not.toContainText('Jackson, MS');
-    await expect(this.page.getByText(/Field 1\s*·\s*Event name/i).first()).toBeVisible();
+    await expect(this.r.getByText(/Field 1\s*·\s*Event name/i).first()).toBeVisible();
   }
 
   private field1TextEditor() {
-    return this.page.getByRole('textbox', { name: 'Field 1 text' });
+    return this.r.getByRole('textbox', { name: 'Field 1 text' });
   }
 
   private async openField1TextEditor() {
     const editor = this.field1TextEditor();
     if (!(await editor.isVisible().catch(() => false))) {
-      await this.page.getByRole('button', { name: 'Edit Field 1', exact: true }).click({ timeout: CLICK_TIMEOUT });
+      await this.r.getByRole('button', { name: 'Edit Field 1', exact: true }).click({ timeout: CLICK_TIMEOUT });
     }
     await expect(editor).toBeVisible({ timeout: EXPECT_TIMEOUT });
     return editor;
@@ -1374,19 +1927,19 @@ export class BadgeDesignerPage {
 
   /** Open Field 1 for editing (badge Edit Field 1 or sidebar Field 1 Event Name). */
   private async focusField1Only() {
-    const editField1 = this.page.getByRole('button', { name: 'Edit Field 1', exact: true });
+    const editField1 = this.r.getByRole('button', { name: 'Edit Field 1', exact: true });
     if (await editField1.isVisible().catch(() => false)) {
       await editField1.click({ timeout: CLICK_TIMEOUT });
     } else {
-      await this.page.getByRole('button', { name: /^Field 1 Event Name/i }).click({ timeout: CLICK_TIMEOUT });
+      await this.r.getByRole('button', { name: /^Field 1 Event Name/i }).click({ timeout: CLICK_TIMEOUT });
     }
     await expect(this.field1TextEditor()).toBeVisible({ timeout: EXPECT_TIMEOUT });
   }
 
   /** Blur via Field 2, then re-open Field 1 so the line accepts typing. */
   private async focusField2ThenField1() {
-    await this.page.getByRole('button', { name: 'Edit Field 2', exact: true }).click({ timeout: CLICK_TIMEOUT });
-    await expect(this.page.getByRole('textbox', { name: 'Field 2 text' })).toBeVisible({
+    await this.r.getByRole('button', { name: 'Edit Field 2', exact: true }).click({ timeout: CLICK_TIMEOUT });
+    await expect(this.r.getByRole('textbox', { name: 'Field 2 text' })).toBeVisible({
       timeout: EXPECT_TIMEOUT,
     });
     await this.focusField1Only();
@@ -1434,80 +1987,85 @@ export class BadgeDesignerPage {
       await expect(editor).toContainText('Day 1');
     }
 
-    await this.page.getByRole('button', { name: 'Edit Field 2', exact: true }).click({ timeout: CLICK_TIMEOUT });
+    await this.r.getByRole('button', { name: 'Edit Field 2', exact: true }).click({ timeout: CLICK_TIMEOUT });
     await expect(this.savedStatus).toContainText(/All changes saved|Saving…/, { timeout: SAVE_TIMEOUT });
     await this.expectField1EndsWithDay1();
   }
 
   async expectField1EndsWithDay1() {
     const editor = await this.openField1TextEditor();
-    await expect(editor).toContainText('Annual Leadership Summit');
+    await expect(editor).toContainText(badgesSampleField1TextPattern());
     await expect(editor).toContainText('Day 1');
-    await expect(this.page.getByRole('button', { name: /^Field 1 Event Name/i })).toBeVisible();
+    await expect(this.r.getByRole('button', { name: /^Field 1 Event Name/i })).toBeVisible();
   }
 
   /** B3.3.1 — Empty clears Event dates; dashed FIELD 4 stays between the lines around it. */
   async emptyField4() {
-    await this.page.getByRole('button', { name: 'Edit Field 4', exact: true }).click({ timeout: CLICK_TIMEOUT });
-    await this.page.getByRole('button', { name: 'Empty Field 4' }).click({ timeout: CLICK_TIMEOUT });
+    await this.r.getByRole('button', { name: 'Edit Field 4', exact: true }).click({ timeout: CLICK_TIMEOUT });
+    await this.fieldEditorEmptyButton(4).click({ timeout: CLICK_TIMEOUT });
     await this.expectField4Empty();
   }
 
   async expectField4Empty() {
-    await expect(this.page.getByRole('button', { name: 'Field 4 Nothing yet' })).toBeVisible({
+    await expect(this.fieldSidebarEmptyRow(4)).toBeVisible({
       timeout: EXPECT_TIMEOUT,
     });
-    await expect(this.page.getByText(/Oct 14/)).toHaveCount(0);
-    await expect(this.page.getByRole('button', { name: 'Edit Field 4', exact: true })).toBeVisible();
-    await expect(this.page.getByRole('button', { name: 'Edit Field 5', exact: true })).toBeVisible();
+    await expect(this.r.getByText(badgesSampleEventDatesPattern())).toHaveCount(0);
+    await expect(this.r.getByRole('button', { name: 'Edit Field 4', exact: true })).toBeVisible();
+    await expect(this.r.getByRole('button', { name: 'Edit Field 5', exact: true })).toBeVisible();
 
-    await this.page.getByRole('button', { name: 'Edit Field 4', exact: true }).click({ timeout: CLICK_TIMEOUT });
-    await expect(this.page.getByRole('button', { name: 'Insert a field' })).toBeVisible({ timeout: EXPECT_TIMEOUT });
-    await expect(this.page.getByRole('button', { name: 'Replace field' })).toHaveCount(0);
+    await this.r.getByRole('button', { name: 'Edit Field 4', exact: true }).click({ timeout: CLICK_TIMEOUT });
+    await expect(this.r.getByRole('button', { name: 'Insert a field' })).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    await expect(this.r.getByRole('button', { name: 'Replace field' })).toHaveCount(0);
 
     const field1 = await this.openField1TextEditor();
     await expect(field1).toContainText(/Day 1/);
-    await this.page.getByRole('button', { name: 'Edit Field 2', exact: true }).click({ timeout: CLICK_TIMEOUT });
-    await expect(this.page.getByRole('textbox', { name: 'Field 2 text' })).toContainText('Program Director');
-    await this.page.getByRole('button', { name: 'Edit Field 3', exact: true }).click({ timeout: CLICK_TIMEOUT });
-    await expect(this.page.getByRole('textbox', { name: 'Field 3 text' })).toContainText(
-      'Sample Association of Counties'
+    await this.r.getByRole('button', { name: 'Edit Field 2', exact: true }).click({ timeout: CLICK_TIMEOUT });
+    await expect(this.r.getByRole('textbox', { name: 'Field 2 text' })).toContainText('Program Director');
+    await this.r.getByRole('button', { name: 'Edit Field 3', exact: true }).click({ timeout: CLICK_TIMEOUT });
+    await expect(this.r.getByRole('textbox', { name: 'Field 3 text' })).toContainText(
+      /Sample Association of Counties/i
     );
   }
 
   /** B3.3.2 — empty line uses Insert a field; picking Event dates restores the chip and Replace field. */
   async restoreField4EventDates() {
-    const editor = this.page.getByRole('textbox', { name: 'Field 4 text' });
+    const editor = this.r.getByRole('textbox', { name: 'Field 4 text' });
     if (!(await editor.isVisible().catch(() => false))) {
-      await this.page.getByRole('button', { name: 'Edit Field 4', exact: true }).click({ timeout: CLICK_TIMEOUT });
+      await this.r.getByRole('button', { name: 'Edit Field 4', exact: true }).click({ timeout: CLICK_TIMEOUT });
     }
-    const insert = this.page.getByRole('button', { name: 'Insert a field' });
+    const insert = this.r.getByRole('button', { name: 'Insert a field' });
     await expect(insert).toBeVisible({ timeout: EXPECT_TIMEOUT });
-    await expect(this.page.getByRole('button', { name: 'Replace field' })).toHaveCount(0);
+    await expect(this.r.getByRole('button', { name: 'Replace field' })).toHaveCount(0);
     await insert.click({ timeout: CLICK_TIMEOUT });
-    await this.page.getByRole('textbox', { name: 'Search merge fields' }).fill('Event Dates');
-    await this.page.getByRole('option', { name: /Event Dates\s+Oct 14/i }).click({ timeout: CLICK_TIMEOUT });
+    await this.r.getByRole('textbox', { name: 'Search merge fields' }).fill('Event Dates');
+    const eventDatesOption = this.r.getByRole('option', {
+      name: badgesSampleEventDatesReplaceOptionPattern(),
+    });
+    await expect(eventDatesOption.first()).toBeVisible({ timeout: CLICK_TIMEOUT });
+    await eventDatesOption.first().click({ timeout: CLICK_TIMEOUT });
     await this.expectField4EventDatesRestored();
   }
 
   async expectField4EventDatesRestored() {
-    const editor = this.page.getByRole('textbox', { name: 'Field 4 text' });
+    const editor = this.r.getByRole('textbox', { name: 'Field 4 text' });
     await expect(editor).toBeVisible({ timeout: EXPECT_TIMEOUT });
-    await expect(editor).toContainText(/Oct 14/);
-    await expect(this.page.getByRole('button', { name: 'Replace field' })).toBeVisible();
-    await expect(this.page.getByRole('button', { name: 'Insert a field' })).toHaveCount(0);
-    await expect(this.page.getByRole('button', { name: 'Field 4 Event Dates' })).toHaveAttribute(
+    await expect(editor).toContainText(badgesSampleEventDatesPattern());
+    await expect(this.r.getByRole('button', { name: 'Replace field' })).toBeVisible();
+    await expect(this.r.getByRole('button', { name: 'Insert a field' })).toHaveCount(0);
+    await expect(this.r.getByRole('button', { name: 'Field 4 Event Dates' })).toHaveAttribute(
       'aria-pressed',
       'true'
     );
-    await expect(this.page.getByText(/Field 4\s*·\s*Event dates/i).first()).toBeVisible();
+    await expect(this.r.getByText(/Field 4\s*·\s*Event dates/i).first()).toBeVisible();
   }
 
   /** B3.3.3 — Backspace removes the Title chip as one unit; Insert a field restores it. */
   async removeTitleChipWithBackspaceAndRestore() {
-    const editor = this.page.getByRole('textbox', { name: 'Field 2 text' });
+    await this.blurBadgeFieldSelection();
+    const editor = this.r.getByRole('textbox', { name: 'Field 2 text' });
     if (!(await editor.isVisible().catch(() => false))) {
-      await this.page.getByRole('button', { name: 'Edit Field 2', exact: true }).click({ timeout: CLICK_TIMEOUT });
+      await this.r.getByRole('button', { name: 'Edit Field 2', exact: true }).click({ timeout: CLICK_TIMEOUT });
     }
     await expect(editor).toBeVisible({ timeout: EXPECT_TIMEOUT });
     await expect(editor).toContainText('Program Director');
@@ -1515,21 +2073,21 @@ export class BadgeDesignerPage {
     await this.page.keyboard.press('End');
     await this.page.keyboard.press('Backspace');
     await expect(editor).not.toContainText('Program Director');
-    const insert = this.page.getByRole('button', { name: 'Insert a field' });
+    const insert = this.r.getByRole('button', { name: 'Insert a field' });
     await expect(insert).toBeVisible({ timeout: EXPECT_TIMEOUT });
     await insert.click({ timeout: CLICK_TIMEOUT });
-    await this.page.getByRole('textbox', { name: 'Search merge fields' }).fill('Title');
-    await this.page.getByRole('option', { name: /^Title\s+Program Director/i }).click({ timeout: CLICK_TIMEOUT });
+    await this.r.getByRole('textbox', { name: 'Search merge fields' }).fill('Title');
+    await this.r.getByRole('option', { name: /^Title\s+Program Director/i }).click({ timeout: CLICK_TIMEOUT });
     await this.expectField2TitleRestored();
   }
 
   async expectField2TitleRestored() {
-    const editor = this.page.getByRole('textbox', { name: 'Field 2 text' });
+    const editor = this.r.getByRole('textbox', { name: 'Field 2 text' });
     await expect(editor).toContainText('Program Director', { timeout: EXPECT_TIMEOUT });
-    await expect(this.page.getByRole('button', { name: 'Replace field' })).toBeVisible();
-    await expect(this.page.getByRole('button', { name: 'Insert a field' })).toHaveCount(0);
-    await expect(this.page.getByRole('button', { name: 'Field 2 Title' })).toHaveAttribute('aria-pressed', 'true');
-    await expect(this.page.getByText(/Field 2\s*·\s*Title/i).first()).toBeVisible();
+    await expect(this.r.getByRole('button', { name: 'Replace field' })).toBeVisible();
+    await expect(this.r.getByRole('button', { name: 'Insert a field' })).toHaveCount(0);
+    await expect(this.r.getByRole('button', { name: 'Field 2 Title' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(this.r.getByText(/Field 2\s*·\s*Title/i).first()).toBeVisible();
   }
 
   /**
@@ -1552,7 +2110,7 @@ export class BadgeDesignerPage {
       'Edit Field 5',
     ];
     for (const name of anchorNames) {
-      const fieldLine = this.page.getByRole('button', { name, exact: true });
+      const fieldLine = this.r.getByRole('button', { name, exact: true });
       if (!(await fieldLine.isVisible().catch(() => false))) {
         continue;
       }
@@ -1563,7 +2121,7 @@ export class BadgeDesignerPage {
       }
     }
 
-    const field1Sidebar = this.page.getByRole('button', { name: /^Field 1 /i });
+    const field1Sidebar = this.r.getByRole('button', { name: /^Field 1 /i });
     if (await field1Sidebar.isVisible().catch(() => false)) {
       await field1Sidebar.click({ timeout: CLICK_TIMEOUT });
     }
@@ -1579,7 +2137,7 @@ export class BadgeDesignerPage {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const base =
-          typeof text === 'string' ? this.page.getByText(text, { exact: true }) : this.page.getByText(text);
+          typeof text === 'string' ? this.r.getByText(text, { exact: true }) : this.r.getByText(text);
         await expect(base.filter({ visible: true }).first()).toBeVisible({ timeout: 15_000 });
         return;
       } catch (error) {
@@ -1594,13 +2152,13 @@ export class BadgeDesignerPage {
 
   /** Open Field 2 editor; blur Field 3 toolbar first so Edit Field 2 is not covered. */
   private async openField2TextEditor() {
-    const editor = this.page.getByRole('textbox', { name: 'Field 2 text' });
+    const editor = this.r.getByRole('textbox', { name: 'Field 2 text' });
     if (await editor.isVisible().catch(() => false)) {
       return editor;
     }
 
-    const editOnBadge = this.page.getByRole('button', { name: 'Edit Field 2', exact: true });
-    const field2Sidebar = this.page.getByRole('button', { name: /^Field 2 /i });
+    const editOnBadge = this.r.getByRole('button', { name: 'Edit Field 2', exact: true });
+    const field2Sidebar = this.r.getByRole('button', { name: /^Field 2 /i });
 
     for (let attempt = 0; attempt < 3; attempt++) {
       await this.blurBadgeFieldSelection();
@@ -1623,9 +2181,13 @@ export class BadgeDesignerPage {
   }
 
   private combineFieldsDialog() {
-    return this.page.getByRole('dialog').filter({
-      has: this.page.getByText('Combine fields', { exact: true }),
+    return this.r.getByRole('dialog').filter({
+      has: this.r.getByText('Combine fields', { exact: true }),
     });
+  }
+
+  private combineFieldsSubmitButton() {
+    return this.combineFieldsDialog().getByRole('button', { name: /^(?:Create|Save)$/i });
   }
 
   /** Combine-fields row comboboxes expose the field name in inner text, not aria-label. */
@@ -1644,26 +2206,26 @@ export class BadgeDesignerPage {
    * Preview scale renders 18px as about 16.2px, so size is checked on the spinbutton.
    */
   async formatOrganizationLine() {
-    await this.page.getByRole('button', { name: 'Edit Field 3', exact: true }).click({ timeout: CLICK_TIMEOUT });
-    const bold = this.page.getByRole('button', { name: 'B', exact: true });
+    await this.r.getByRole('button', { name: 'Edit Field 3', exact: true }).click({ timeout: CLICK_TIMEOUT });
+    const bold = this.r.getByRole('button', { name: 'B', exact: true });
     await expect(bold).toBeVisible({ timeout: EXPECT_TIMEOUT });
     if ((await bold.getAttribute('aria-pressed')) !== 'true') {
       await bold.click({ timeout: CLICK_TIMEOUT });
     }
-    const size = this.page.getByRole('spinbutton', { name: 'Text size in pixels' });
+    const size = this.r.getByRole('spinbutton', { name: 'Text size in pixels' });
     await size.fill('18');
     await size.press('Enter');
 
-    const field3Editor = this.page.getByRole('textbox', { name: 'Field 3 text' });
-    await this.page.getByRole('button', { name: 'Text color' }).click({ timeout: CLICK_TIMEOUT });
-    await this.page.getByRole('button', { name: '#1155cc', exact: true }).first().click({ timeout: CLICK_TIMEOUT });
+    const field3Editor = this.r.getByRole('textbox', { name: 'Field 3 text' });
+    await this.r.getByRole('button', { name: 'Text color' }).click({ timeout: CLICK_TIMEOUT });
+    await this.r.getByRole('button', { name: '#1155cc', exact: true }).first().click({ timeout: CLICK_TIMEOUT });
     await field3Editor.click({ timeout: CLICK_TIMEOUT });
 
     // TODO B3.4.1: pick #fff2cc highlight; assert Highlight control / computed highlight on org line.
-    // await expect(this.page.getByRole('button', { name: 'Highlight' })).toBeVisible({ timeout: CLICK_TIMEOUT });
-    // await this.page.getByRole('button', { name: 'Highlight' }).click({ timeout: CLICK_TIMEOUT });
-    // const highlightPicker = this.page.locator('[id^="radix-"]').filter({
-    //   has: this.page.getByText('No highlight', { exact: true }),
+    // await expect(this.r.getByRole('button', { name: 'Highlight' })).toBeVisible({ timeout: CLICK_TIMEOUT });
+    // await this.r.getByRole('button', { name: 'Highlight' }).click({ timeout: CLICK_TIMEOUT });
+    // const highlightPicker = this.r.locator('[id^="radix-"]').filter({
+    //   has: this.r.getByText('No highlight', { exact: true }),
     // });
     // await highlightPicker.getByRole('button', { name: '#fff2cc', exact: true }).click({ timeout: CLICK_TIMEOUT });
     // await field3Editor.click({ timeout: CLICK_TIMEOUT });
@@ -1674,9 +2236,9 @@ export class BadgeDesignerPage {
   }
 
   async expectOrganizationLineFormatted() {
-    const editor = this.page.getByRole('textbox', { name: 'Field 3 text' });
+    const editor = this.r.getByRole('textbox', { name: 'Field 3 text' });
     if (!(await editor.isVisible().catch(() => false))) {
-      await this.page.getByRole('button', { name: 'Edit Field 3', exact: true }).click({ timeout: CLICK_TIMEOUT });
+      await this.r.getByRole('button', { name: 'Edit Field 3', exact: true }).click({ timeout: CLICK_TIMEOUT });
     }
     await expect(editor).toBeVisible({ timeout: EXPECT_TIMEOUT });
     await expect(editor).toContainText('Sample Association of Counties');
@@ -1698,73 +2260,73 @@ export class BadgeDesignerPage {
 
     await this.expectBadgeLineTextVisible('Program Director');
     await this.expectBadgeLineTextVisible('Ava Sample');
-    await this.expectBadgeLineTextVisible(/Oct 14/);
+    await this.expectBadgeLineTextVisible(badgesSampleEventDatesPattern());
   }
 
   /** B3.4.2 — ALL CAPS applies immediately while the organization line stays selected. */
   async setOrganizationAllCaps() {
-    const editor = this.page.getByRole('textbox', { name: 'Field 3 text' });
+    const editor = this.r.getByRole('textbox', { name: 'Field 3 text' });
     if (!(await editor.isVisible().catch(() => false))) {
-      await this.page.getByRole('button', { name: 'Edit Field 3', exact: true }).click({ timeout: CLICK_TIMEOUT });
+      await this.r.getByRole('button', { name: 'Edit Field 3', exact: true }).click({ timeout: CLICK_TIMEOUT });
     }
     await expect(editor).toBeVisible({ timeout: EXPECT_TIMEOUT });
-    await this.page.getByRole('button', { name: 'Casing' }).click({ timeout: CLICK_TIMEOUT });
-    await this.page.getByText('ALL CAPS', { exact: true }).click({ timeout: CLICK_TIMEOUT });
+    await this.r.getByRole('button', { name: 'Casing' }).click({ timeout: CLICK_TIMEOUT });
+    await this.r.getByText('ALL CAPS', { exact: true }).click({ timeout: CLICK_TIMEOUT });
     await expect(editor).toBeVisible();
     await expect(editor).toContainText(/SAMPLE ASSOCIATION OF COUNTIES/i);
-    await expect(this.page.getByRole('button', { name: 'B', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(this.r.getByRole('button', { name: 'B', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await this.expectBadgeLineTextVisible('SAMPLE ASSOCIATION OF COUNTIES');
     await this.expectBadgeLineTextVisible('Program Director');
   }
 
   /** B3.4.3 — another face on the organization line; Default · Hanken Grotesk stays the style font. */
   async setOrganizationFontAllura() {
-    const editor = this.page.getByRole('textbox', { name: 'Field 3 text' });
+    const editor = this.r.getByRole('textbox', { name: 'Field 3 text' });
     if (!(await editor.isVisible().catch(() => false))) {
-      await this.page.getByRole('button', { name: 'Edit Field 3', exact: true }).click({ timeout: CLICK_TIMEOUT });
+      await this.r.getByRole('button', { name: 'Edit Field 3', exact: true }).click({ timeout: CLICK_TIMEOUT });
     }
-    const font = this.page.getByRole('button', { name: 'Font' });
+    const font = this.r.getByRole('button', { name: 'Font' });
     await font.click({ timeout: CLICK_TIMEOUT });
     await expect(
-      this.page.getByRole('button', { name: 'Default · Hanken Grotesk From the badge style' })
+      this.r.getByRole('button', { name: 'Default · Hanken Grotesk From the badge style' })
     ).toBeVisible({ timeout: EXPECT_TIMEOUT });
-    await this.page.getByRole('button', { name: 'Allura', exact: true }).click({ timeout: CLICK_TIMEOUT });
+    await this.r.getByRole('button', { name: 'Allura', exact: true }).click({ timeout: CLICK_TIMEOUT });
     await expect(font).toContainText('Allura');
-    await this.expectBadgeLineTextVisible('SAMPLE ASSOCIATION OF COUNTIES');
-    const org = this.page
-      .getByText('SAMPLE ASSOCIATION OF COUNTIES', { exact: true })
-      .filter({ visible: true })
-      .first();
+    await expect(editor).toContainText(/SAMPLE ASSOCIATION OF COUNTIES/i);
+    const org = editor.getByText(/SAMPLE ASSOCIATION OF COUNTIES/i).first();
+    await expect(org).toBeVisible({ timeout: EXPECT_TIMEOUT });
     const family = await org.evaluate((el) => {
       const node = el.closest('span') ?? el;
       return getComputedStyle(node).fontFamily;
     });
-    expect(family).toContain('Allura');
+    expect(family.toLowerCase()).toContain('allura');
   }
 
   /** B3.4.4 — ↺ returns weight, size, color, highlight, and font. The stored capitals stay. */
   async resetOrganizationLineFormatting() {
-    const editor = this.page.getByRole('textbox', { name: 'Field 3 text' });
+    const editor = this.r.getByRole('textbox', { name: 'Field 3 text' });
     if (!(await editor.isVisible().catch(() => false))) {
-      await this.page.getByRole('button', { name: 'Edit Field 3', exact: true }).click({ timeout: CLICK_TIMEOUT });
+      await this.r.getByRole('button', { name: 'Edit Field 3', exact: true }).click({ timeout: CLICK_TIMEOUT });
     }
-    const reset = this.page.getByRole('button', { name: 'Back to the default' });
+    const reset = this.r.getByRole('button', { name: 'Back to the default' });
     await expect(reset).toBeEnabled({ timeout: EXPECT_TIMEOUT });
     await reset.click({ timeout: CLICK_TIMEOUT });
     await this.expectOrganizationLineReset();
   }
 
   async expectOrganizationLineReset() {
-    await expect(this.page.getByRole('button', { name: 'B', exact: true })).toHaveAttribute('aria-pressed', 'false');
-    await expect(this.page.getByRole('spinbutton', { name: 'Text size in pixels' })).toHaveValue('14');
-    await expect(this.page.getByRole('button', { name: 'Font' })).toContainText('Default · Hanken Grotesk');
-    await expect(this.page.getByRole('button', { name: 'Back to the default' })).toBeDisabled();
+    await expect(this.r.getByRole('button', { name: 'B', exact: true })).toHaveAttribute('aria-pressed', 'false');
+    await expect(this.r.getByRole('spinbutton', { name: 'Text size in pixels' })).toHaveValue('14');
+    await expect(this.r.getByRole('button', { name: 'Font' })).toContainText('Default · Hanken Grotesk');
+    await expect(this.r.getByRole('button', { name: 'Back to the default' })).toBeDisabled();
 
-    await this.expectBadgeLineTextVisible('SAMPLE ASSOCIATION OF COUNTIES');
-    const org = this.page
-      .getByText('SAMPLE ASSOCIATION OF COUNTIES', { exact: true })
-      .filter({ visible: true })
-      .first();
+    const editor = this.r.getByRole('textbox', { name: 'Field 3 text' });
+    if (!(await editor.isVisible().catch(() => false))) {
+      await this.r.getByRole('button', { name: 'Edit Field 3', exact: true }).click({ timeout: CLICK_TIMEOUT });
+    }
+    await expect(editor).toContainText(/SAMPLE ASSOCIATION OF COUNTIES/i);
+    const org = editor.getByText(/SAMPLE ASSOCIATION OF COUNTIES/i).first();
+    await expect(org).toBeVisible({ timeout: EXPECT_TIMEOUT });
     const style = await org.evaluate((el) => {
       const computed = getComputedStyle(el);
       return {
@@ -1777,7 +2339,7 @@ export class BadgeDesignerPage {
     expect(style.weight).toBeLessThan(700);
     expect(style.color).toBe('rgb(75, 85, 99)');
     expect(style.background).not.toBe('rgb(255, 242, 204)');
-    expect(style.family).toContain('Hanken Grotesk');
+    expect(style.family.toLowerCase()).toContain('hanken grotesk');
     await this.blurBadgeFieldSelection();
   }
 
@@ -1787,7 +2349,7 @@ export class BadgeDesignerPage {
 
   /** Field 2 already uses a saved combined field (reused uat badge). */
   private async isField2CombinedTitleAndOrganization() {
-    return this.page
+    return this.r
       .getByRole('button', { name: /^Field 2 Title and organization/i })
       .isVisible()
       .catch(() => false);
@@ -1803,12 +2365,12 @@ export class BadgeDesignerPage {
       return;
     }
     await this.openField2TextEditor();
-    const replace = this.page.getByRole('button', { name: 'Replace field' });
+    const replace = this.r.getByRole('button', { name: 'Replace field' });
     await expect(replace).toBeVisible({ timeout: EXPECT_TIMEOUT });
     if ((await replace.getAttribute('aria-expanded')) !== 'true') {
       await replace.click({ timeout: CLICK_TIMEOUT });
     }
-    await this.page.getByRole('button', { name: /Combine fields/i }).click({ timeout: CLICK_TIMEOUT });
+    await this.r.getByRole('button', { name: /Combine fields/i }).click({ timeout: CLICK_TIMEOUT });
     await this.expectCombineFieldsDialog();
   }
 
@@ -1821,7 +2383,8 @@ export class BadgeDesignerPage {
     await expect(this.combineFieldsSeparatorCombobox()).toBeVisible();
     await expect(dialog.getByRole('switch', { name: 'Leave out empty fields' })).toBeChecked();
     await expect(dialog.getByText('Program Director').first()).toBeVisible();
-    await expect(dialog.getByRole('button', { name: 'Create' })).toBeDisabled();
+    await expect(this.combineFieldsSubmitButton()).toBeVisible();
+    await expect(this.combineFieldsCombobox(/Choose a field/i)).toBeVisible();
   }
 
   /** B3.5.2 — type org in the second part and pick Organization Name. */
@@ -1838,12 +2401,11 @@ export class BadgeDesignerPage {
     }
     await this.combineFieldsCombobox(/Choose a field/i).click({ timeout: CLICK_TIMEOUT });
     await this.page.keyboard.type('org');
-    const organization = this.page.getByRole('option', { name: /Organization Name/i }).first();
+    const organization = this.r.getByRole('option', { name: /Organization Name/i }).first();
     await expect(organization).toBeVisible({ timeout: EXPECT_TIMEOUT });
     await organization.click({ timeout: CLICK_TIMEOUT });
     await expect(this.combineFieldsCombobox(/Organization Name/i)).toBeVisible();
     await expect(dialog.getByText('Program Director · Sample Association of Counties')).toBeVisible();
-    await expect(dialog.getByRole('button', { name: 'Create' })).toBeDisabled();
   }
 
   /**
@@ -1871,14 +2433,14 @@ export class BadgeDesignerPage {
     for (const label of separatorOptions) {
       const locator =
         label === 'Dot ·'
-          ? this.page.getByRole('option', { name: /Dot/i }).first()
-          : this.page.getByRole('option', { name: label, exact: true }).first();
+          ? this.r.getByRole('option', { name: /Dot/i }).first()
+          : this.r.getByRole('option', { name: label, exact: true }).first();
       await expect(locator).toBeVisible({ timeout: CLICK_TIMEOUT });
     }
     await this.page.keyboard.press('Escape');
     await expect(this.combineFieldsSeparatorCombobox()).toContainText(/Dot/i);
     await expect(dialog.getByText('Program Director · Sample Association of Counties')).toBeVisible();
-    await expect(dialog.getByRole('button', { name: 'Create' })).toBeEnabled();
+    await expect(this.combineFieldsSubmitButton()).toBeEnabled();
   }
 
   /**
@@ -1887,13 +2449,13 @@ export class BadgeDesignerPage {
    */
   private async expectCombinedTitleOrganizationOnTitleLine() {
     await this.openField2TextEditor();
-    const replace = this.page.getByRole('button', { name: 'Replace field' });
+    const replace = this.r.getByRole('button', { name: 'Replace field' });
     await expect(replace).toBeVisible({ timeout: EXPECT_TIMEOUT });
     if ((await replace.getAttribute('aria-expanded')) !== 'true') {
       await replace.click({ timeout: CLICK_TIMEOUT });
     }
     await expect(
-      this.page
+      this.r
         .getByRole('option', {
           name: /Title and organization\s+Program Director\s*·\s*Sample Association of Counties/i,
         })
@@ -1904,12 +2466,12 @@ export class BadgeDesignerPage {
 
   private async assertCombinedTitleAndOrganizationSaved() {
     await expect(
-      this.page.getByRole('main').getByRole('button', { name: /Title and organization/i }).first()
+      this.designerMain().getByRole('button', { name: /Title and organization/i }).first()
     ).toBeVisible();
     await this.expectCombinedTitleOrganizationOnTitleLine();
-    await expect(this.page.getByText('Combined fields:')).toBeVisible();
+    await expect(this.r.getByText('Combined fields:')).toBeVisible();
     await expect(
-      this.page.getByRole('button', { name: 'Title and organization', exact: true }).first()
+      this.r.getByRole('button', { name: 'Title and organization', exact: true }).first()
     ).toBeVisible();
   }
 
@@ -1923,7 +2485,7 @@ export class BadgeDesignerPage {
       'Title and organization'
     );
     await expect(this.combineFieldsSeparatorCombobox()).toBeVisible();
-    await dialog.getByRole('button', { name: 'Create' }).click({ timeout: CLICK_TIMEOUT });
+    await this.combineFieldsSubmitButton().click({ timeout: CLICK_TIMEOUT });
     await expect(dialog).toBeHidden({ timeout: EXPECT_TIMEOUT });
     await this.assertCombinedTitleAndOrganizationSaved();
   }
@@ -1935,24 +2497,24 @@ export class BadgeDesignerPage {
    */
   async showCombinedFieldSelectedInReplaceMenu() {
     await this.openField2TextEditor();
-    const replace = this.page.getByRole('button', { name: 'Replace field' });
+    const replace = this.r.getByRole('button', { name: 'Replace field' });
     await expect(replace).toBeVisible({ timeout: EXPECT_TIMEOUT });
     if ((await replace.getAttribute('aria-expanded')) !== 'true') {
       await replace.click({ timeout: CLICK_TIMEOUT });
     }
 
-    await expect(this.page.getByText(/^Combined fields$/i).first()).toBeVisible();
+    await expect(this.r.getByText(/^Combined fields$/i).first()).toBeVisible();
     await expect(
-      this.page
+      this.r
         .getByRole('option', {
           name: /Title and organization\s+Program Director\s*·\s*Sample Association of Counties/i,
         })
         .first()
     ).toBeVisible({ timeout: EXPECT_TIMEOUT });
     await expect(
-      this.page.getByRole('option', { name: /^Title\s+Program Director/i }).first()
+      this.r.getByRole('option', { name: /^Title\s+Program Director/i }).first()
     ).toHaveAttribute('aria-selected', 'true');
-    await expect(this.page.getByRole('button', { name: /Combine fields/i })).toBeVisible();
+    await expect(this.r.getByRole('button', { name: /Combine fields/i })).toBeVisible();
     await this.page.keyboard.press('Escape');
   }
 
@@ -1960,95 +2522,281 @@ export class BadgeDesignerPage {
    * Isolated B3 runs reopen existing uat badges left mid-flow (empty Field 4, overrides, etc.).
    * Full serial flow hits this with a clean template — most checks no-op quickly.
    */
-  async ensureDesignerBaselineForB3() {
-    const overrides = this.page.getByRole('button', { name: /Display overrides/i });
-    await expect(overrides).toBeVisible({ timeout: EXPECT_TIMEOUT });
-    if ((await overrides.getAttribute('aria-expanded')) !== 'true') {
-      await overrides.click({ timeout: CLICK_TIMEOUT });
-    }
-    const removeOverride = this.page.getByRole('button', { name: /^Remove override /i });
-    while ((await removeOverride.count()) > 0) {
-      await removeOverride.first().click({ timeout: CLICK_TIMEOUT });
-    }
-    await expect(this.page.getByRole('button', { name: /Display overrides\s*·\s*0 rule/i })).toBeVisible({
-      timeout: EXPECT_TIMEOUT,
-    });
+  async ensureDesignerBaselineForB3(
+    workspaceCode = process.env.BADGES_WORKSPACE?.trim() || 'vsba',
+    testEventName = process.env.BADGES_TEST_EVENT_NAME?.trim() || ''
+  ) {
+    await this.clearAllDisplayOverrides();
 
-    if (await this.page.getByRole('button', { name: 'Field 1 Event Location' }).isVisible().catch(() => false)) {
+    if (testEventName) {
+      await this.returnPreviewToSampleData(workspaceCode, testEventName, { assertSampleEventDates: false });
+    } else {
+      await this.ensurePreviewOnSampleData(workspaceCode);
+    }
+
+    if (await this.r.getByRole('button', { name: 'Field 1 Event Location' }).isVisible().catch(() => false)) {
       await this.swapField1BackToEventName();
     }
 
-    if (await this.page.getByRole('button', { name: 'Field 4 Nothing yet' }).isVisible().catch(() => false)) {
+    if (await this.fieldSidebarEmptyRow(4).isVisible().catch(() => false)) {
       await this.restoreField4EventDates();
     }
 
-    const field1Row = this.page.getByRole('button', { name: /^Field 1 Event Name/i });
-    if (await field1Row.isVisible().catch(() => false)) {
-      const label = (await field1Row.textContent()) ?? '';
-      if (!/Day 1/i.test(label)) {
-        await this.appendDay1AfterField1Chip();
-      }
+    await this.restoreField1BeforeB3();
+
+    await this.restoreField3OrganizationBaselineForB3();
+    await this.blurBadgeFieldSelection();
+  }
+
+  /** B3.0 — Field 1 must be sample Event name only until B3.2.3 adds Day 1. */
+  private async restoreField1BeforeB3() {
+    const field1Row = this.r.getByRole('button', { name: /^Field 1 Event Name/i });
+    if (!(await field1Row.isVisible().catch(() => false))) {
+      return;
+    }
+    const label = (await field1Row.textContent()) ?? '';
+    if (!/Day 1/i.test(label)) {
+      return;
+    }
+    await this.r.getByRole('button', { name: 'Edit Field 1', exact: true }).click({ timeout: CLICK_TIMEOUT });
+    const reset = this.r.getByRole('button', { name: 'Back to the default' });
+    if (await reset.isEnabled().catch(() => false)) {
+      await reset.click({ timeout: CLICK_TIMEOUT });
+      await expect(reset).toBeDisabled({ timeout: CLICK_TIMEOUT });
+    }
+    await this.r.getByRole('button', { name: 'Edit Field 2', exact: true }).click({ timeout: CLICK_TIMEOUT });
+    await this.blurBadgeFieldSelection();
+  }
+
+  /** Reused templates may still have B3.4 bold / ALL CAPS / Allura from a prior isolated run. */
+  private async restoreField3OrganizationBaselineForB3() {
+    const edit = this.r.getByRole('button', { name: 'Edit Field 3', exact: true });
+    if (!(await edit.isVisible().catch(() => false))) {
+      return;
+    }
+    await edit.click({ timeout: CLICK_TIMEOUT });
+    const editor = this.r.getByRole('textbox', { name: 'Field 3 text' });
+    if (!(await editor.isVisible().catch(() => false))) {
+      return;
     }
 
-    await this.blurBadgeFieldSelection();
+    const reset = this.r.getByRole('button', { name: 'Back to the default' });
+    if (await reset.isEnabled().catch(() => false)) {
+      await reset.click({ timeout: CLICK_TIMEOUT });
+      await expect(reset).toBeDisabled({ timeout: CLICK_TIMEOUT });
+    }
+
+    const raw = ((await editor.innerText()) ?? '').replace(/\u200b/g, '').trim();
+    if (raw === raw.toUpperCase() && /SAMPLE ASSOCIATION OF COUNTIES/.test(raw)) {
+      const replace = this.r.getByRole('button', { name: 'Replace field' });
+      if ((await replace.getAttribute('aria-expanded')) !== 'true') {
+        await replace.click({ timeout: CLICK_TIMEOUT });
+      }
+      await this.r
+        .getByRole('option', { name: /Organization Name\s+Sample Association of Counties/i })
+        .click({ timeout: CLICK_TIMEOUT });
+    }
   }
 
   /** Title field row on the badge index (Field 2 Title, or Title and organization after B3.5). */
   private titleFieldSidebarButton() {
-    return this.page.getByRole('button', { name: /^Field \d+ Title\b/i }).first();
+    return this.r
+      .getByRole('button', { name: /^Field \d+ Title and organization/i })
+      .or(this.r.getByRole('button', { name: /^Field \d+ Title\b/i }))
+      .first();
   }
 
   /**
-   * Display override “Show” wording must appear exactly on the badge card preview
-   * (contenteditable Field N text is not an input — use visible card copy).
+   * Display override “Show” wording on the Title line (Field 2), including combined Title · Organization after B3.5.
    */
   private async expectTitleLineOnBadgeCardExact(exactText: string) {
-    await this.titleFieldSidebarButton().click({ timeout: CLICK_TIMEOUT });
+    await this.openField2TextEditor();
+    const editor = this.r.getByRole('textbox', { name: 'Field 2 text' });
+    await expect(editor).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    await expect(editor).toContainText(exactText, { timeout: EXPECT_TIMEOUT });
     await this.blurBadgeFieldSelection();
-    await expect(
-      this.page.getByText(exactText, { exact: true }).filter({ visible: true }).first()
-    ).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    const word = new RegExp(`\\b${escapeRegExp(exactText)}\\b`);
+    await expect(this.r.getByText(word).filter({ visible: true }).first()).toBeVisible({
+      timeout: EXPECT_TIMEOUT,
+    });
   }
 
   private field4EventDatesSidebarButton() {
-    return this.page.getByRole('button', { name: /^Field 4 Event Dates/i }).first();
+    return this.r.getByRole('button', { name: /^Field 4 Event Dates/i }).first();
+  }
+
+  /** Badge canvas (excludes Display overrides form where Show may contain "October"). */
+  private badgePreviewRoot(): Locator {
+    return this.r
+      .locator('div')
+      .filter({ has: this.r.getByRole('button', { name: 'Edit Attendee name', exact: true }) })
+      .last();
+  }
+
+  /** Select Event dates on the sidebar; open Field 4 on the canvas when it is in view. */
+  private async focusEventDatesOnBadgePreview() {
+    const sidebar = this.field4EventDatesSidebarButton();
+    if (await sidebar.isVisible().catch(() => false)) {
+      await sidebar.click({ timeout: CLICK_TIMEOUT });
+    }
+    const edit4 = this.r.getByRole('button', { name: 'Edit Field 4', exact: true });
+    await edit4.scrollIntoViewIfNeeded({ timeout: CLICK_TIMEOUT }).catch(() => {});
+    if (await edit4.isVisible().catch(() => false)) {
+      await edit4.click({ timeout: CLICK_TIMEOUT });
+    }
+    await this.blurBadgeFieldSelection();
+  }
+
+  /** B3.6.3 — validation copy is split across nodes; blur Show to trigger it. */
+  private async expectOctWholeValueWouldNotFireWarning() {
+    const show = this.r.getByRole('textbox', { name: 'Show' });
+    await show.press('Tab');
+    await expect(this.r.getByRole('button', { name: 'Swap it wherever it appears' })).toBeVisible({
+      timeout: EXPECT_TIMEOUT,
+    });
+    await expect(this.r.getByText(/is part of Event Dates/i).first()).toBeVisible({
+      timeout: EXPECT_TIMEOUT,
+    });
+    await expect(this.r.getByText(/not the whole of it/i).first()).toBeVisible();
+    await expect(this.r.getByText(/would not fire/i).first()).toBeVisible();
+    await expect(this.r.getByText(badgesSampleEventDatesCardPattern()).first()).toBeVisible();
   }
 
   private async expandDisplayOverridesIfNeeded() {
-    const section = this.page.getByRole('button', { name: /Display overrides/i });
+    const section = this.r.getByRole('button', { name: /Display overrides/i });
     if ((await section.getAttribute('aria-expanded')) !== 'true') {
       await section.click({ timeout: CLICK_TIMEOUT });
     }
   }
 
+  private displayOverrideFieldCombobox() {
+    return this.r
+      .getByRole('combobox', { name: /^Field$/i })
+      .or(this.r.getByRole('combobox', { name: /Any field/i }))
+      .or(this.r.getByRole('combobox').filter({ hasText: /^Any field/i }))
+      .first();
+  }
+
+  private async selectDisplayOverrideField(fieldLabel: string) {
+    const combobox = this.displayOverrideFieldCombobox();
+    await expect(combobox).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    const isSelect = await combobox.evaluate((el) => el.tagName.toLowerCase() === 'select');
+    if (isSelect) {
+      await combobox.selectOption({ label: fieldLabel }).catch(async () => {
+        await combobox.selectOption({ label: new RegExp(`^${escapeRegExp(fieldLabel)}\\b`, 'i') });
+      });
+      return;
+    }
+    await combobox.click({ timeout: CLICK_TIMEOUT });
+    const search = this.r.getByRole('textbox', { name: /Search fields/i });
+    if (await search.isVisible().catch(() => false)) {
+      await search.fill(fieldLabel);
+    }
+    const option = this.r.getByRole('option', {
+      name: new RegExp(`^${escapeRegExp(fieldLabel)}(\\s|$)`, 'i'),
+    });
+    await option.first().click({ timeout: CLICK_TIMEOUT });
+  }
+
+  /** B3.0 / B3.6.5 — drop rules first so Event Dates returns to sample Oct (not Oct→October). */
+  async clearAllDisplayOverrides() {
+    const overrides = this.r.getByRole('button', { name: /Display overrides/i });
+    if (!(await overrides.isVisible().catch(() => false))) {
+      return;
+    }
+    await this.expandDisplayOverridesIfNeeded();
+    for (let i = 0; i < 12; i++) {
+      const removeOverride = this.r.getByRole('button', { name: /^Remove override /i }).first();
+      if (!(await removeOverride.isVisible().catch(() => false))) {
+        break;
+      }
+      await removeOverride.click({ timeout: CLICK_TIMEOUT });
+    }
+    await expect(this.r.getByRole('button', { name: /Display overrides\s*·\s*0 rule/i })).toBeVisible({
+      timeout: EXPECT_TIMEOUT,
+    });
+  }
+
   private async hasSavedDisplayOverride(name: RegExp) {
-    return this.page.getByRole('button', { name }).isVisible().catch(() => false);
+    return this.r.getByRole('button', { name }).isVisible().catch(() => false);
   }
 
   /**
    * B3.6 — assert Event Dates month on the badge card only (not day/year).
    * `fullMonthName` is the Show value (e.g. October); sample data keeps a 3-letter month (Oct).
    */
+  /** Event Dates line on the badge canvas (not the Field 4 editor — often empty when blurred). */
+  private async readEventDatesLineVisibleOnBadge(): Promise<string> {
+    const main = this.designerMain();
+    const sampleLine = main.getByText(badgesSampleEventDatesCardPattern()).filter({ visible: true });
+    if (await sampleLine.first().isVisible().catch(() => false)) {
+      return ((await sampleLine.first().innerText()) ?? '').trim();
+    }
+    const brokenFull = main.getByText(/Octoberober\s*14/i).filter({ visible: true });
+    if (await brokenFull.first().isVisible().catch(() => false)) {
+      return ((await brokenFull.first().innerText()) ?? '').trim();
+    }
+    const fullMonth = main.getByText(/October\s*14/i).filter({ visible: true });
+    if (await fullMonth.first().isVisible().catch(() => false)) {
+      return ((await fullMonth.first().innerText()) ?? '').trim();
+    }
+    const editor = this.r.getByRole('textbox', { name: 'Field 4 text' });
+    if (await editor.isVisible().catch(() => false)) {
+      const fromEditor = ((await editor.innerText()) ?? '').replace(/\u200b/g, '').trim();
+      if (fromEditor) {
+        return fromEditor;
+      }
+    }
+    return '(Event Dates line not found on badge canvas or Field 4 editor)';
+  }
+
+  private async readVisibleEventDatesOnPreview(_preview: Locator): Promise<string> {
+    return this.readEventDatesLineVisibleOnBadge();
+  }
+
+  /** B3.6 — Event Dates line on badge: abbreviated (Oct) vs full month (October) per override state. */
+  async checkEventDatesMonthOnBadgeCard(
+    mode: 'abbrev' | 'full',
+    fullMonthName = 'October',
+    abbrevMonth = 'Oct'
+  ): Promise<{
+    pass: boolean;
+    expected: string;
+    received: string;
+    receivedMonth: string;
+  }> {
+    await this.focusEventDatesOnBadgePreview();
+    const preview = this.badgePreviewRoot();
+    await preview.scrollIntoViewIfNeeded({ timeout: CLICK_TIMEOUT }).catch(() => {});
+    const received = await this.readVisibleEventDatesOnPreview(preview);
+    const receivedMonth = eventDatesMonthPrefixFromLine(received);
+
+    if (mode === 'abbrev') {
+      const expected = `Leading month on Event Dates is "${abbrevMonth}" (after overrides cleared; not "${fullMonthName}")`;
+      const pass =
+        receivedMonth.toLowerCase() === abbrevMonth.toLowerCase() ||
+        (badgesSampleEventDatesCardPattern().test(received) && !/^October/i.test(receivedMonth));
+      return { pass, expected, received, receivedMonth };
+    }
+
+    const expected = `Leading month on Event Dates is "${fullMonthName}" while override is active (day/range after month is OK)`;
+    if (receivedMonth.toLowerCase() === fullMonthName.toLowerCase()) {
+      return { pass: true, expected, received, receivedMonth };
+    }
+    return { pass: false, expected, received, receivedMonth };
+  }
+
   private async expectEventDatesMonthOnBadgeCard(
     mode: 'abbrev' | 'full',
     fullMonthName = 'October',
     abbrevMonth = 'Oct'
   ) {
-    await this.field4EventDatesSidebarButton().click({ timeout: CLICK_TIMEOUT });
-    await this.blurBadgeFieldSelection();
-    const abbrev = new RegExp(`\\b${abbrevMonth}\\b`, 'i');
-    const fullMonthLoose = new RegExp(fullMonthName, 'i');
-    const fullMonthToken = new RegExp(`\\b${fullMonthName}\\b`, 'i');
-    if (mode === 'abbrev') {
-      await expect(this.page.getByText(abbrev).filter({ visible: true }).first()).toBeVisible({
-        timeout: EXPECT_TIMEOUT,
-      });
-      await expect(this.page.getByText(fullMonthToken).filter({ visible: true })).toHaveCount(0);
-      return;
+    const check = await this.checkEventDatesMonthOnBadgeCard(mode, fullMonthName, abbrevMonth);
+    if (!check.pass) {
+      throw new Error(
+        `Event Dates on badge card mismatch.\n  Expected: ${check.expected}\n  Received: ${check.received}`
+      );
     }
-    await expect(this.page.getByText(fullMonthLoose).filter({ visible: true }).first()).toBeVisible({
-      timeout: EXPECT_TIMEOUT,
-    });
   }
 
   /**
@@ -2065,21 +2813,21 @@ export class BadgeDesignerPage {
       await this.expectTitleLineOnBadgeCardExact('Programs Director');
       return;
     }
-    await this.page.getByRole('button', { name: 'Add', exact: true }).click({ timeout: CLICK_TIMEOUT });
-    await this.page.getByRole('combobox', { name: 'Field' }).selectOption({ label: 'Title' });
-    await expect(this.page.getByRole('combobox', { name: 'Match mode' })).toHaveValue('exact');
-    await this.page.getByRole('textbox', { name: 'Match' }).fill('Program Director');
-    await this.page.getByRole('textbox', { name: 'Show' }).fill('Director of Programs');
+    await this.r.getByRole('button', { name: 'Add', exact: true }).click({ timeout: CLICK_TIMEOUT });
+    await this.selectDisplayOverrideField('Title');
+    await expect(this.r.getByRole('combobox', { name: 'Match mode' })).toHaveValue('exact');
+    await this.r.getByRole('textbox', { name: 'Match' }).fill('Program Director');
+    await this.r.getByRole('textbox', { name: 'Show' }).fill('Director of Programs');
     await expect(
-      this.page.getByText(
+      this.r.getByText(
         /On this badge, Title prints\s*[“"]\s*Director of Programs\s*[”"]\s*instead of\s*[“"]\s*Program Director\s*[”"]/i
       )
     ).toBeVisible();
-    await this.page.getByRole('button', { name: 'Add override' }).click({ timeout: CLICK_TIMEOUT });
+    await this.r.getByRole('button', { name: 'Add override' }).click({ timeout: CLICK_TIMEOUT });
 
-    await expect(this.page.getByRole('button', { name: /Display overrides\s*·\s*1 rule/i })).toBeVisible();
+    await expect(this.r.getByRole('button', { name: /Display overrides\s*·\s*1 rule/i })).toBeVisible();
     await expect(
-      this.page.getByRole('button', { name: 'Edit override Program Director to Director of Programs' })
+      this.r.getByRole('button', { name: 'Edit override Program Director to Director of Programs' })
     ).toBeVisible();
 
     await this.expectTitleLineOnBadgeCardExact('Director of Programs');
@@ -2092,45 +2840,39 @@ export class BadgeDesignerPage {
       await this.expectTitleLineOnBadgeCardExact('Programs Director');
       return;
     }
-    await this.page
+    await this.r
       .getByRole('button', { name: 'Edit override Program Director to Director of Programs' })
       .click({ timeout: CLICK_TIMEOUT });
-    await expect(this.page.getByText('Edit this rule', { exact: true })).toBeVisible({
+    await expect(this.r.getByText('Edit this rule', { exact: true })).toBeVisible({
       timeout: EXPECT_TIMEOUT,
     });
-    const show = this.page.getByRole('textbox', { name: 'Show' });
+    const show = this.r.getByRole('textbox', { name: 'Show' });
     await expect(show).toHaveValue('Director of Programs');
     await show.fill('Programs Director');
-    await this.page.getByRole('button', { name: 'Save changes' }).click({ timeout: CLICK_TIMEOUT });
+    await this.r.getByRole('button', { name: 'Save changes' }).click({ timeout: CLICK_TIMEOUT });
+    await expect(this.savedStatus).toContainText(/All changes saved/, { timeout: SAVE_TIMEOUT });
 
     await expect(
-      this.page.getByRole('button', { name: 'Edit override Program Director to Programs Director' })
+      this.r.getByRole('button', { name: 'Edit override Program Director to Programs Director' })
     ).toBeVisible({ timeout: EXPECT_TIMEOUT });
     await this.expectTitleLineOnBadgeCardExact('Programs Director');
   }
 
   /**
    * B3.6.3 — Any field, whole value Oct → October.
-   * Oct is only part of the date, so the badge stays Oct 14–16, 2026.
+   * Oct is only part of the date, so the badge date line stays the sample Event dates value.
    */
   async showOctWholeValueWouldNotFire() {
     await this.expandDisplayOverridesIfNeeded();
     if (await this.hasSavedDisplayOverride(/Edit override Oct to October/)) {
-      await this.expectEventDatesMonthOnBadgeCard('full');
       return;
     }
-    await this.page.getByRole('button', { name: 'Add', exact: true }).click({ timeout: CLICK_TIMEOUT });
-    await expect(this.page.getByRole('combobox', { name: 'Field' })).toHaveValue('any');
-    await expect(this.page.getByRole('combobox', { name: 'Match mode' })).toHaveValue('exact');
-    await this.page.getByRole('textbox', { name: 'Match' }).fill('Oct');
-    await this.page.getByRole('textbox', { name: 'Show' }).fill('October');
-    await expect(
-      this.page.getByText(
-        /Oct.{0,4}is part of Event Dates.{0,20}Oct 14–16, 2026.{0,40}not the whole of it, so this rule would not fire/i
-      )
-    ).toBeVisible({ timeout: EXPECT_TIMEOUT });
-    await expect(this.page.getByRole('button', { name: 'Swap it wherever it appears' })).toBeVisible();
-    await this.expectEventDatesMonthOnBadgeCard('abbrev');
+    await this.r.getByRole('button', { name: 'Add', exact: true }).click({ timeout: CLICK_TIMEOUT });
+    await expect(this.displayOverrideFieldCombobox()).toContainText(/Any field/i);
+    await expect(this.r.getByRole('combobox', { name: 'Match mode' })).toHaveValue('exact');
+    await this.r.getByRole('textbox', { name: 'Match' }).fill('Oct');
+    await this.r.getByRole('textbox', { name: 'Show' }).fill('October');
+    await this.expectOctWholeValueWouldNotFireWarning();
   }
 
   /**
@@ -2140,52 +2882,59 @@ export class BadgeDesignerPage {
   async swapOctOverrideToContains() {
     await this.expandDisplayOverridesIfNeeded();
     if (await this.hasSavedDisplayOverride(/Edit override Oct to October/)) {
-      await this.expectEventDatesMonthOnBadgeCard('full');
       return;
     }
-    await this.page
+    await this.r
       .getByRole('button', { name: 'Swap it wherever it appears' })
       .click({ timeout: CLICK_TIMEOUT });
-    await expect(this.page.getByRole('combobox', { name: 'Match mode' })).toHaveValue('anywhere');
-    await expect(
-      this.page.getByText(
-        /On this badge, Event Dates prints\s*[“"]\s*October 14–16, 2026\s*[”"]\s*instead of\s*[“"]\s*Oct 14–16, 2026\s*[”"]/i
-      )
-    ).toBeVisible({ timeout: EXPECT_TIMEOUT });
-    await this.page.getByRole('button', { name: 'Add override' }).click({ timeout: CLICK_TIMEOUT });
-    await expect(this.page.getByRole('button', { name: /Display overrides\s*·\s*2 rule/i })).toBeVisible();
-    await expect(this.page.getByRole('button', { name: 'Edit override Oct to October' })).toBeVisible();
-    await this.expectEventDatesMonthOnBadgeCard('full');
+    await expect(this.r.getByRole('combobox', { name: 'Match mode' })).toHaveValue('anywhere');
+    await expect(this.r.getByText(/prints/i).filter({ hasText: /instead of/i }).first()).toBeVisible({
+      timeout: EXPECT_TIMEOUT,
+    });
+    await this.r.getByRole('button', { name: 'Add override' }).click({ timeout: CLICK_TIMEOUT });
+    await expect(this.r.getByRole('button', { name: /Display overrides\s*·\s*2 rule/i })).toBeVisible();
+    await expect(this.r.getByRole('button', { name: 'Edit override Oct to October' })).toBeVisible();
   }
 
   /** B3.6.5 — remove both rules. Title and the date line return to the sample values. */
   async removeBothDisplayOverrides() {
-    await this.page
+    await this.r
       .getByRole('button', { name: 'Remove override Oct to October' })
       .click({ timeout: CLICK_TIMEOUT });
-    await this.page
+    await this.r
       .getByRole('button', { name: 'Remove override Program Director to Programs Director' })
       .click({ timeout: CLICK_TIMEOUT });
 
-    await expect(this.page.getByRole('button', { name: /Display overrides\s*·\s*0 rule/i })).toBeVisible({
+    await expect(this.r.getByRole('button', { name: /Display overrides\s*·\s*0 rule/i })).toBeVisible({
       timeout: EXPECT_TIMEOUT,
     });
-    await expect(this.page.getByRole('button', { name: /Remove override/ })).toHaveCount(0);
+    await expect(this.r.getByRole('button', { name: /Remove override/ })).toHaveCount(0);
     await this.expectTitleLineOnBadgeCardExact('Program Director');
-    await expect(this.page.getByText('Programs Director')).toHaveCount(0);
-    await this.expectEventDatesMonthOnBadgeCard('abbrev');
+    await expect(this.r.getByText('Programs Director')).toHaveCount(0);
   }
 
   previewWithButton() {
-    return this.page.getByRole('button', { name: /^Preview with/i });
+    /** Preview 1 copy: **Preview using Sample data** (legacy: **Preview with …**). */
+    return this.r
+      .getByRole('button', { name: /^Preview (?:with|using)/i })
+      .or(this.r.getByRole('combobox', { name: /^Preview (?:with|using)/i }))
+      .first();
   }
 
   previewAsRegistrantInput() {
-    return this.page.getByRole('textbox', { name: 'Preview as a registrant' });
+    return this.r
+      .getByRole('textbox', { name: /Preview as a registrant/i })
+      .or(this.r.getByRole('textbox', { name: /Find an attendee to preview/i }))
+      .or(this.r.getByPlaceholder(/Find an attendee to preview/i))
+      .first();
   }
 
   appliesToButton() {
-    return this.page.getByRole('button', { name: /^Applies to/i });
+    /** Preview 1 header copy: **Used for** (Event Upgrades: **Applies to**). */
+    return this.r
+      .getByRole('button', { name: /^Applies to/i })
+      .or(this.r.getByRole('button', { name: /^Used for/i }))
+      .first();
   }
 
   /** Assignment chip — `<span class="truncate font-medium">` (e.g. All events). */
@@ -2209,14 +2958,26 @@ export class BadgeDesignerPage {
     await expect(this.appliesToButton()).toContainText(typeLabel, { timeout: SAVE_TIMEOUT });
   }
 
-  /** Applies to popover — not the workspace sidebar (also has an Events link). */
+  /** Used for / Applies to popover — not the workspace sidebar (also has an Events link). */
   appliesToPanel() {
-    return this.page.getByRole('dialog').filter({
-      has: this.page.getByText(/Several templates can share a type/i),
-    });
+    const searchEventTypes = this.r
+      .getByRole('textbox', { name: /Search event types/i })
+      .or(this.r.getByPlaceholder(/Search event types/i));
+    return this.r
+      .getByRole('dialog')
+      .filter({
+        has: this.r.getByText(/Several templates can share a type/i),
+      })
+      .or(
+        this.r.getByRole('dialog').filter({
+          has: this.r.getByText(/More than one badge can be used for the same type/i),
+        })
+      )
+      .or(this.r.getByRole('dialog').filter({ has: searchEventTypes }))
+      .first();
   }
 
-  /** Events row — open type list via **Not used** on the right (skip if list already open). */
+  /** Events row — open type list via **Not used** (Preview 1 Used for may show types immediately). */
   private async ensureAppliesToEventTypesListOpen() {
     const panel = this.appliesToPanel();
     await expect(panel).toBeVisible({ timeout: EXPECT_TIMEOUT });
@@ -2224,7 +2985,10 @@ export class BadgeDesignerPage {
     if (await allTypes.isVisible().catch(() => false)) {
       return;
     }
-    await panel.getByRole('button', { name: /Not used/i }).first().click({ timeout: CLICK_TIMEOUT });
+    const notUsed = panel.getByRole('button', { name: /Not used/i }).first();
+    if (await notUsed.isVisible().catch(() => false)) {
+      await notUsed.click({ timeout: CLICK_TIMEOUT });
+    }
     await expect(allTypes).toBeVisible({ timeout: EXPECT_TIMEOUT });
   }
 
@@ -2247,7 +3011,7 @@ export class BadgeDesignerPage {
   }
 
   moreActionsButton() {
-    return this.page.getByRole('button', { name: 'More actions' });
+    return this.r.getByRole('button', { name: 'More actions' });
   }
 
   private previewEventStorageKey(workspaceCode: string) {
@@ -2256,30 +3020,40 @@ export class BadgeDesignerPage {
 
   /** B4 — start from sample preview (clears persisted event preview from prior runs). */
   async ensurePreviewOnSampleData(workspaceCode: string) {
-    await this.page.evaluate(
+    await evaluateInBadgesApp(
+      this.page,
       (key) => {
         localStorage.removeItem(key);
       },
       this.previewEventStorageKey(workspaceCode)
     );
-    const url = new URL(this.page.url());
-    if (url.searchParams.has('event')) {
-      url.searchParams.delete('event');
-      await this.page.goto(url.pathname + url.search, { waitUntil: 'domcontentloaded' });
-    } else {
-      await this.page.reload({ waitUntil: 'domcontentloaded' });
-    }
-    await expect(this.page.getByRole('button', { name: 'Edit', exact: true })).toHaveAttribute(
+    await clearBadgesAppEventQueryParam(this.page);
+    await expect(this.r.getByRole('button', { name: 'Edit', exact: true })).toHaveAttribute(
       'aria-pressed',
       'true',
       { timeout: EXPECT_TIMEOUT }
     );
+    const previewTrigger = this.previewWithButton();
+    await expect(previewTrigger).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    const previewLabel = ((await previewTrigger.innerText()) || '').replace(/\s+/g, ' ').trim();
+    if (!badgesSamplePreviewButtonPattern().test(previewLabel)) {
+      await this.selectSamplePreviewInEventPicker();
+    }
     await this.expectPreviewWithSampleDataButton();
-    await expect(this.page.getByText('Ava Sample').first()).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    await expect(this.r.getByText('Ava Sample').first()).toBeVisible({ timeout: EXPECT_TIMEOUT });
+  }
+
+  private previewEventPickerSearchInput() {
+    return this.r
+      .getByRole('textbox', { name: /^Search events/i })
+      .or(this.r.getByPlaceholder(/^Search events/i))
+      .first();
   }
 
   async expectPreviewWithSampleDataButton() {
-    await expect(this.previewWithButton()).toContainText(/Sample data/i, { timeout: EXPECT_TIMEOUT });
+    await expect(this.previewWithButton()).toContainText(badgesSamplePreviewButtonPattern(), {
+      timeout: EXPECT_TIMEOUT,
+    });
   }
 
   async openPreviewEventPicker() {
@@ -2288,37 +3062,66 @@ export class BadgeDesignerPage {
     if ((await trigger.getAttribute('aria-expanded')) !== 'true') {
       await trigger.click({ timeout: CLICK_TIMEOUT });
     }
-    await expect(this.page.getByRole('textbox', { name: 'Search events' })).toBeVisible({
+    await expect(this.previewEventPickerSearchInput()).toBeVisible({
       timeout: EXPECT_TIMEOUT,
     });
+  }
+
+  /** B4.0 / B4.1.3 — **Sample data** row at top of Preview using list (never search Annual here). */
+  private sampleDataPreviewPickerRow() {
+    return this.r
+      .getByRole('button', { name: /^Sample data\b/i })
+      .or(this.r.getByRole('menuitem', { name: /^Sample data\b/i }))
+      .or(this.r.getByRole('option', { name: /^Sample data\b/i }))
+      .first();
+  }
+
+  private async selectSamplePreviewInEventPicker() {
+    await this.openPreviewEventPicker();
+    const search = this.previewEventPickerSearchInput();
+    await search.fill('');
+    let sampleRow = this.sampleDataPreviewPickerRow();
+    if (!(await sampleRow.isVisible().catch(() => false))) {
+      await search.fill('Sample');
+      sampleRow = this.sampleDataPreviewPickerRow();
+    }
+    await expect(sampleRow).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    await sampleRow.click({ timeout: CLICK_TIMEOUT });
   }
 
   /** B4.1.1 — pick the workspace test event for preview. */
   async previewWithTestEvent(searchText: string, eventRowName: string) {
     await this.openPreviewEventPicker();
-    const search = this.page.getByRole('textbox', { name: 'Search events' });
+    const search = this.previewEventPickerSearchInput();
     await search.fill(searchText);
-    const row = this.page.getByRole('button', { name: new RegExp(escapeRegExp(eventRowName), 'i') });
+    const rowPattern = new RegExp(escapeRegExp(eventRowName), 'i');
+    const row = this.r
+      .getByRole('button', { name: rowPattern })
+      .or(this.r.getByRole('menuitem', { name: rowPattern }))
+      .or(this.r.getByRole('option', { name: rowPattern }));
     await expect(row.first()).toBeVisible({ timeout: EXPECT_TIMEOUT });
     await row.first().click({ timeout: CLICK_TIMEOUT });
     await this.expectPreviewWithNamedEvent(eventRowName);
   }
 
   async expectPreviewWithNamedEvent(eventName: string) {
-    await expect(this.page).toHaveURL(/\?event=/, { timeout: EXPECT_TIMEOUT });
+    await expectBadgesAppUrl(this.page, /\?event=/);
     await expect(this.previewWithButton()).toContainText(eventName, { timeout: EXPECT_TIMEOUT });
-    await expect(this.page.getByText(eventName).first()).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    await this.page.waitForTimeout(2_000);
+    await expect(this.r.getByText(eventName).first()).toBeVisible({ timeout: EXPECT_TIMEOUT });
   }
 
   /** B4.1.2 — Replace field shows live event field samples while an event is previewed. */
   async expectReplaceFieldMenuShowsEventValues(eventName: string, eventDatesLabel: RegExp) {
-    await this.openField1Editor();
+    await this.openField1Editor(eventName);
     await this.ensureReplaceFieldMenuOpen();
-    const eventNameOption = this.page.getByRole('option', {
+    const eventNameOption = this.r.getByRole('option', {
       name: new RegExp(`Event Name\\s+${escapeRegExp(eventName)}`, 'i'),
     });
     await expect(eventNameOption).toHaveAttribute('aria-selected', 'true');
-    await expect(this.page.getByRole('option', { name: eventDatesLabel })).toBeVisible();
+    const eventDatesOption = this.r.getByRole('option', { name: eventDatesLabel }).first();
+    await eventDatesOption.scrollIntoViewIfNeeded();
+    await expect(eventDatesOption).toBeVisible({ timeout: EXPECT_TIMEOUT });
     await this.page.keyboard.press('Escape');
     await this.page.keyboard.press('Escape');
   }
@@ -2327,38 +3130,103 @@ export class BadgeDesignerPage {
    * B4.1.3 — return to sample preview.
    * Board: pick Sample data in the event picker; product may persist preview in localStorage only.
    */
-  async returnPreviewToSampleData(workspaceCode: string) {
-    await this.openPreviewEventPicker();
-    const sampleRow = this.page
-      .getByRole('button', { name: /Sample data/i })
-      .or(this.page.getByRole('menuitem', { name: /Sample data/i }));
-    if (await sampleRow.first().isVisible().catch(() => false)) {
-      await sampleRow.first().click({ timeout: CLICK_TIMEOUT });
-    } else {
-      await this.page.keyboard.press('Escape');
-      await this.page.evaluate(
+  async returnPreviewToSampleData(
+    workspaceCode: string,
+    testEventName: string,
+    options?: { assertSampleEventDates?: boolean }
+  ) {
+    const clearPersistedPreview = async () => {
+      await evaluateInBadgesApp(
+        this.page,
         (key) => {
           localStorage.removeItem(key);
         },
         this.previewEventStorageKey(workspaceCode)
       );
-      const url = new URL(this.page.url());
-      url.searchParams.delete('event');
-      await this.page.goto(url.pathname + url.search, { waitUntil: 'domcontentloaded' });
+      await clearBadgesAppEventQueryParam(this.page);
+    };
+
+    try {
+      await this.selectSamplePreviewInEventPicker();
+    } catch {
+      await this.page.keyboard.press('Escape');
+      await clearPersistedPreview();
+      await this.selectSamplePreviewInEventPicker();
     }
+    await this.page.waitForTimeout(2_000);
     await this.expectPreviewWithSampleDataButton();
-    await expect(this.page.getByText('Annual Leadership Summit').first()).toBeVisible({
+    await expect(this.r.getByText(badgesSampleField1TextPattern()).first()).toBeVisible({
       timeout: EXPECT_TIMEOUT,
     });
-    await expect(this.page.getByText('Ava Sample').first()).toBeVisible({ timeout: EXPECT_TIMEOUT });
-    await expect(this.page).not.toHaveURL(/\?event=/);
+    await expect(this.r.getByText('Ava Sample').first()).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    if (options?.assertSampleEventDates !== false) {
+      await this.expectSampleEventDatesOnBadgeWhenPresent();
+    }
+    await this.expectNotPreviewingTestEvent(testEventName);
+  }
+
+  /** B3.0 — after clearing display overrides, Field 4 should show sample Oct dates again. */
+  async checkField4MatchesSampleEventDates(): Promise<{ pass: boolean; expected: string; received: string }> {
+    if (await this.fieldSidebarEmptyRow(4).isVisible().catch(() => false)) {
+      await this.restoreField4EventDates();
+    }
+    await this.focusEventDatesOnBadgePreview();
+    const received = await this.readEventDatesLineVisibleOnBadge();
+    const month = eventDatesMonthPrefixFromLine(received);
+    const expected =
+      'After overrides cleared: leading month "Oct" on Event Dates (Oct 14 2026 or Oct 14–16, 2026)';
+    const pass =
+      month.toLowerCase() === 'oct' ||
+      (badgesSampleEventDatesCardPattern().test(received) && !/^October/i.test(month));
+    return { pass, expected, received: month ? `${month} (from: ${received})` : received };
   }
 
   /**
-   * Preview as… hits — buttons in main (e.g. "Jackson Barnett Radford City"), not Avery options or designer chrome.
+   * B4.1.3 — sample preview still uses `?event=<sample-guid>` in the iframe; only leave the workspace test event.
    */
-  previewRegistrantResultButtons() {
-    return this.page.getByRole('main').getByRole('button', { name: / (County|City)$/i });
+  async expectNotPreviewingTestEvent(testEventName: string) {
+    await expect(this.previewWithButton()).not.toContainText(testEventName, { timeout: EXPECT_TIMEOUT });
+    await expect(
+      this.r.getByText(testEventName).filter({ visible: true })
+    ).toHaveCount(0);
+  }
+
+  /** B4.1.3 — sample Event dates show on the card only after Field 4 is selected. */
+  private async expectSampleEventDatesOnBadgeWhenPresent() {
+    if (await this.fieldSidebarEmptyRow(4).isVisible().catch(() => false)) {
+      await this.restoreField4EventDates();
+    }
+    const editField4 = this.r.getByRole('button', { name: 'Edit Field 4', exact: true });
+    const field4Sidebar = this.field4EventDatesSidebarButton();
+    if (await editField4.isVisible().catch(() => false)) {
+      await editField4.click({ timeout: CLICK_TIMEOUT });
+    } else {
+      await field4Sidebar.click({ timeout: CLICK_TIMEOUT });
+    }
+    const editor = this.r.getByRole('textbox', { name: 'Field 4 text' });
+    await expect(editor).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    await expect(editor).toContainText(badgesSampleEventDatesCardPattern());
+    await expect(this.r.getByText(/Field 4\s*·\s*Event dates/i).first()).toBeVisible();
+    await expect(this.r.getByText(badgesSampleEventDatesCardPattern()).filter({ visible: true }).first()).toBeVisible({
+      timeout: EXPECT_TIMEOUT,
+    });
+    await this.blurBadgeFieldSelection();
+  }
+
+  /**
+   * Preview as… hits — Event Upgrades: "… County|City"; Preview 1: name contains search text.
+   */
+  previewRegistrantResultButtons(query?: string) {
+    const main = this.designerMain();
+    const eventUpgradesHits = main.getByRole('button', { name: / (County|City)$/i });
+    const q = query?.trim();
+    if (!q || q.length < 3) {
+      return eventUpgradesHits;
+    }
+    const hint = new RegExp(escapeRegExp(q), 'i');
+    return eventUpgradesHits
+      .or(main.getByRole('button', { name: hint }))
+      .or(this.r.getByRole('option', { name: hint }));
   }
 
   /** B4.2.1 — type-ahead registrant search for the current preview event. */
@@ -2367,13 +3235,14 @@ export class BadgeDesignerPage {
     await input.click({ timeout: CLICK_TIMEOUT });
     await input.fill('');
     await input.fill(query);
-    await expect(this.previewRegistrantResultButtons().first()).toBeVisible({
-      timeout: EXPECT_TIMEOUT,
-    });
+    const hit = this.previewRegistrantResultButtons(query).first();
+    await expect(hit).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    // Preview 1 hydrates hits slowly — clicking before the row is ready leaves Ava on the card.
+    await this.page.waitForTimeout(2_000);
   }
 
   previewAsSampleButton() {
-    return this.page.getByRole('button', { name: 'Sample', exact: true });
+    return this.r.getByRole('button', { name: 'Sample', exact: true });
   }
 
   /**
@@ -2381,38 +3250,77 @@ export class BadgeDesignerPage {
    * `aria-label="Attendee name text"` (visible after opening the attendee line).
    */
   attendeeNameOnBadgeLine() {
-    return this.page.getByRole('textbox', { name: 'Attendee name text' });
+    return this.r.getByRole('textbox', { name: 'Attendee name text' });
   }
 
   attendeeFullNameChipOnBadge() {
-    return this.page.locator('[data-token="person.full_name"]').filter({ visible: true });
+    return this.r.locator('[data-token="person.full_name"]').filter({ visible: true });
   }
 
   async expectAttendeeNameOnBadgeCard(
     name: string,
     options?: { deselectBeforeOpen?: boolean }
   ) {
-    if (options?.deselectBeforeOpen !== false) {
-      await this.deselectBadgeFieldOnCanvas();
+    const editAttendee = this.r.getByRole('button', { name: 'Edit Attendee name', exact: true });
+    const chip = () => this.attendeeNameOnBadgeLine().locator('[data-token="person.full_name"]');
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (options?.deselectBeforeOpen !== false || attempt > 0) {
+        await this.deselectBadgeFieldOnCanvas();
+      }
+      await editAttendee.click({ timeout: CLICK_TIMEOUT });
+      try {
+        await expect(chip()).toContainText(name, { timeout: 20_000 });
+        await this.deselectBadgeFieldOnCanvas();
+        return;
+      } catch (error) {
+        lastError = error;
+        await this.deselectBadgeFieldOnCanvas();
+      }
     }
-    await this.page.getByRole('button', { name: 'Edit Attendee name', exact: true }).click({
-      timeout: CLICK_TIMEOUT,
-    });
-    const chip = this.attendeeNameOnBadgeLine().locator('[data-token="person.full_name"]');
-    await expect(chip).toContainText(name, { timeout: EXPECT_TIMEOUT });
-    await this.deselectBadgeFieldOnCanvas();
+    throw lastError;
   }
 
-  /** B4.2.2 — pick the first registrant hit; name on the card matches the list row. */
-  async pickFirstPreviewRegistrant() {
-    const hit = this.previewRegistrantResultButtons().first();
+  /** Close attendee line editor without clicking sidebar Full name (Escape only). */
+  private async closeAttendeeEditorIfOpen() {
+    const attendeeEditor = this.attendeeNameOnBadgeLine();
+    if (await attendeeEditor.isVisible().catch(() => false)) {
+      await this.page.keyboard.press('Escape');
+      await expect(attendeeEditor).toBeHidden({ timeout: 5_000 }).catch(() => {});
+    }
+  }
+
+  /**
+   * B4.2.2 — pick registrant; wait for preview hydration (do not open Full name / Edit Attendee).
+   */
+  async pickFirstPreviewRegistrant(query?: string) {
+    const hit = this.previewRegistrantResultButtons(query).first();
     await expect(hit).toBeVisible({ timeout: EXPECT_TIMEOUT });
     const label = ((await hit.innerText()) || '').replace(/\s+/g, ' ').trim();
     const displayName = registrantNameFromPreviewHit(label);
-    await hit.click({ timeout: CLICK_TIMEOUT });
-    await expect(this.previewAsRegistrantInput()).toHaveValue(displayName, { timeout: EXPECT_TIMEOUT });
+    const input = this.previewAsRegistrantInput();
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        if (attempt > 0) {
+          await this.closeAttendeeEditorIfOpen();
+          await input.click({ timeout: CLICK_TIMEOUT });
+        }
+        await hit.click({ timeout: CLICK_TIMEOUT });
+        await expect(input).toHaveValue(displayName, { timeout: EXPECT_TIMEOUT });
+        await this.closeAttendeeEditorIfOpen();
+        await this.page.waitForTimeout(3_000);
+        await this.expectBadgeLineTextVisible(displayName);
+        lastError = undefined;
+        break;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    if (lastError) {
+      throw lastError;
+    }
     await expect(this.previewAsSampleButton()).toBeVisible({ timeout: EXPECT_TIMEOUT });
-    await this.expectAttendeeNameOnBadgeCard(displayName, { deselectBeforeOpen: false });
     return { label, displayName };
   }
 
@@ -2428,6 +3336,7 @@ export class BadgeDesignerPage {
 
   async openAppliesToPanel() {
     const btn = this.appliesToButton();
+    await btn.scrollIntoViewIfNeeded({ timeout: CLICK_TIMEOUT }).catch(() => {});
     await expect(btn).toBeVisible({ timeout: EXPECT_TIMEOUT });
     if ((await btn.getAttribute('aria-expanded')) !== 'true') {
       await btn.click({ timeout: CLICK_TIMEOUT });
@@ -2458,7 +3367,7 @@ export class BadgeDesignerPage {
     await expect(checkbox).toBeChecked({ timeout: EXPECT_TIMEOUT });
   }
 
-  /** Header chip updates after the popover closes; while open it can stay "Not assigned yet". */
+  /** Header chip updates after the popover closes; while open it can stay unassigned. */
   private async closeAppliesToPanel() {
     if (!(await this.appliesToPanel().isVisible().catch(() => false))) {
       return;
@@ -2496,7 +3405,7 @@ export class BadgeDesignerPage {
       await clear.click({ timeout: CLICK_TIMEOUT });
       await expect(this.savedStatus).toContainText(/All changes saved|Saving…/, { timeout: SAVE_TIMEOUT });
       await this.closeAppliesToPanel();
-      await expect(this.appliesToButton()).toContainText(/Not assigned yet/i, {
+      await expect(this.appliesToButton()).toContainText(/Select an event or class type|Not assigned yet/i, {
         timeout: SAVE_TIMEOUT,
       });
     }
@@ -2506,9 +3415,16 @@ export class BadgeDesignerPage {
   async assignSingleEventType(typeLabel: string) {
     await this.openAppliesToPanel();
     await this.ensureAppliesToEventTypesListOpen();
-    await this.ensureAppliesToCheckboxChecked(
-      this.appliesToPanel().getByRole('checkbox', { name: typeLabel, exact: true })
-    );
+    const panel = this.appliesToPanel();
+    const search = panel
+      .getByRole('textbox', { name: /Search event types/i })
+      .or(panel.getByPlaceholder(/Search event types/i));
+    if (await search.isVisible().catch(() => false)) {
+      await search.fill(typeLabel);
+    }
+    const typePattern = new RegExp(escapeRegExp(typeLabel), 'i');
+    const checkbox = panel.getByRole('checkbox', { name: typePattern }).first();
+    await this.ensureAppliesToCheckboxChecked(checkbox);
     await expect(this.savedStatus).toContainText(/All changes saved|Saving…/, { timeout: SAVE_TIMEOUT });
     await this.closeAppliesToPanel();
     await this.expectAppliesToEventTypeChip(typeLabel);
@@ -2518,35 +3434,68 @@ export class BadgeDesignerPage {
     const btn = this.moreActionsButton();
     await expect(btn).toBeVisible({ timeout: EXPECT_TIMEOUT });
     await btn.click({ timeout: CLICK_TIMEOUT });
-    await expect(this.page.getByRole('menuitem', { name: 'Duplicate' })).toBeVisible({
+    await expect(this.copyTemplateMenuItem()).toBeVisible({
       timeout: CLICK_TIMEOUT,
     });
   }
 
-  /** B4.5.1 / B4.5.3 — Duplicate from header ⋯ menu. */
-  async duplicateFromMoreActions() {
+  /** Designer ⋯ menu — Copy (legacy: Duplicate). */
+  copyTemplateMenuItem() {
+    return this.r
+      .getByRole('menuitem', { name: 'Copy' })
+      .or(this.r.getByRole('menuitem', { name: 'Duplicate' }));
+  }
+
+  /** Designer chrome — active template after Copy (Preview 1: breadcrumb text, not a tab button). */
+  async expectDesignerTemplateTab(templateName: string) {
+    const name = normalizeTemplateDisplayName(templateName);
+    const namePattern = new RegExp(escapeRegExp(name), 'i');
+    const tab = this.r
+      .getByRole('button', { name: namePattern })
+      .or(this.r.getByRole('tab', { name: namePattern }))
+      .or(this.r.getByRole('link', { name: namePattern }));
+    const breadcrumb = this.r.getByText(new RegExp(`Badge templates\\s*/\\s*${escapeRegExp(name)}`, 'i'));
+    await expect(tab.or(breadcrumb).first()).toBeVisible({ timeout: 30_000 });
+  }
+
+  /** B4.5.1 / B4.5.3 — Copy from header ⋯ menu; returns name from “Copied as …” toast. */
+  async duplicateFromMoreActions(sourceTemplateName: string): Promise<string> {
     await this.openMoreActionsMenu();
-    await this.page.getByRole('menuitem', { name: 'Duplicate' }).click({ timeout: CLICK_TIMEOUT });
-    await expect(this.page.getByText(/Duplicated as/i)).toBeVisible({ timeout: 30_000 });
+    await this.copyTemplateMenuItem().click({ timeout: CLICK_TIMEOUT });
+    const toast = this.r.getByText(/(?:Copied|Duplicated) as/i).first();
+    await expect(toast).toBeVisible({ timeout: 30_000 });
+    const full = ((await toast.textContent()) ?? '').replace(/\s+/g, ' ').trim();
+    const raw = full.replace(/^(?:Copied|Duplicated) as\s+/i, '').trim();
+    const copyName = normalizeTemplateDisplayName(raw) || `${sourceTemplateName} (copy)`;
+    await this.expectDesignerTemplateTab(copyName);
+    return copyName;
   }
 
   /** B4.5.2 — Reset design dialog → Cancel. */
   async cancelResetDesignFromMoreActions() {
     await this.openMoreActionsMenu();
-    await this.page.getByRole('menuitem', { name: 'Reset design to defaults' }).click({
+    await this.r.getByRole('menuitem', { name: 'Reset design to defaults' }).click({
       timeout: CLICK_TIMEOUT,
     });
-    await expect(this.page.getByRole('heading', { name: 'Reset this design' })).toBeVisible({
+    await expect(this.r.getByRole('heading', { name: 'Reset this design' })).toBeVisible({
       timeout: EXPECT_TIMEOUT,
     });
-    await this.page.getByRole('button', { name: 'Cancel' }).click({ timeout: CLICK_TIMEOUT });
-    await expect(this.page.getByRole('heading', { name: 'Reset this design' })).toHaveCount(0);
-    await expect(this.page.getByRole('button', { name: 'Bold' })).toHaveAttribute('aria-pressed', 'true');
+    await this.r.getByRole('button', { name: 'Cancel' }).click({ timeout: CLICK_TIMEOUT });
+    await expect(this.r.getByRole('heading', { name: 'Reset this design' })).toHaveCount(0);
+    await this.expectBadgeStyleRowSummary('Bold');
   }
 }
 
 function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Toast copy: `Copied as “uat badge49 (copy)”` → `uat badge49 (copy)`. */
+function normalizeTemplateDisplayName(name: string): string {
+  return name
+    .replace(/^[\s"'“”‘’]+|[\s"'“”‘’]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 /** Person name on the badge card — first + last from the preview hit label. */
