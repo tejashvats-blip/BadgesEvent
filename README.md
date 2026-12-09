@@ -4,22 +4,22 @@
 
 ```powershell
 cd Uatbadges
-copy .env.example .env
-# set BADGES_USERNAME and BADGES_PASSWORD
 npm install
 npx playwright install chromium
 ```
 
+**Env files (committed for pipeline / shared runs):**
+
+| File | Use |
+|------|-----|
+| `.env.badges.p1` | Preview 1 — default `npm run test:b1` |
+| `.env.badges.automation` | QA — `npm run test:qa:b1` (`BADGES_ENV=automation`) |
+
+Edit credentials and URLs in those files locally as needed. Legacy names `.env` / `.env.qa` stay gitignored and are only a fallback if the badges env files are missing.
+
 ## Run B1 tests
 
 All of **B1.1–B1.3** live in one test: `tests/b1-badge-templates-list.spec.ts` (single test, many `test.step`s).
-
-Create `.env` from `.env.example`:
-
-```env
-BADGES_USERNAME=admin@crescerance.com
-BADGES_PASSWORD=your-password
-```
 
 **Headless**
 
@@ -69,7 +69,30 @@ Put **`test-assets/uat-logo.png`** and **`test-assets/uat-background.jpg`** befo
 npx playwright test tests/b1-badge-templates-list.spec.ts --headed --workers=1
 ```
 
-Set **`BADGES_TEST_EVENT_NAME`** in `.env` for B2.5.7 / B4 / B5 (full event title). Optional: `BADGES_TEST_EVENT_SEARCH` (shorter list query), `BADGES_UAT_TEMPLATE_NAME` for isolated B2 runs.
+Set **`BADGES_TEST_EVENT_NAME`** in the env file for B4 / B6 (full event title). B5 uses decouple defaults in code. Optional: `BADGES_TEST_EVENT_SEARCH`, `BADGES_UAT_TEMPLATE_NAME` for isolated B2 runs.
+
+## CI / pipeline
+
+Check out the repo (env files are **in git**, not gitignored). No extra secret injection required unless you override.
+
+```yaml
+# Preview 1 — example Azure DevOps / generic step
+- script: |
+    npm ci
+    npx playwright install chromium --with-deps
+    npm run test:b1
+  displayName: Badges UAT (P1)
+  workingDirectory: Uatbadges
+
+# QA automation host
+- script: npm run test:qa:b1
+  displayName: Badges UAT (QA)
+  workingDirectory: Uatbadges
+```
+
+Override file path: `BADGES_ENV_FILE=/path/to/custom.env`. Override target: `BADGES_ENV=p1` | `automation` | `qa`.
+
+Resolution logic: `badgesEnvFile.ts` (loaded from `playwright.config.ts`).
 
 Add **B3+** as more `test.step(...)` blocks after B2.5.
 

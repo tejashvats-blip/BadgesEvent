@@ -1,15 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
-import dotenv from 'dotenv';
-import fs from 'fs';
+import { loadBadgesEnvFile } from './badgesEnvFile';
 
-const envFile =
-  process.env.BADGES_ENV_FILE?.trim() ||
-  (process.env.BADGES_ENV === 'qa' ? '.env.qa' : '.env');
-if (fs.existsSync(envFile)) {
-  dotenv.config({ path: envFile });
-} else {
-  dotenv.config();
-}
+loadBadgesEnvFile();
 
 const baseURL =
   process.env.PLAYWRIGHT_BASE_URL?.trim() ||

@@ -2,17 +2,17 @@
  * Log into Preview 1 automation shell, then pause for manual steps (participants export).
  * Usage: node scripts/login-preview1-pause.mjs
  */
-import dotenv from 'dotenv';
 import { chromium } from '@playwright/test';
+import { loadBadgesEnvFile } from './badgesEnvFile.mjs';
 
-dotenv.config();
+loadBadgesEnvFile();
 
 const baseURL = process.env.BADGES_BASE_URL?.trim() || 'https://automation.engagifii-preview1.com';
 const username = process.env.BADGES_USERNAME?.trim();
 const password = process.env.BADGES_PASSWORD?.trim();
 
 if (!username || !password) {
-  console.error('Set BADGES_USERNAME and BADGES_PASSWORD in .env');
+  console.error('Set BADGES_USERNAME and BADGES_PASSWORD in .env.badges.p1 (or .env.badges.automation)');
   process.exit(1);
 }
 
