@@ -3,7 +3,7 @@ test-results/
 playwright-report/
 blob-report/
 playwright/.cache/
-# Legacy env names only — use committed .env.badges.p1 / .env.badges.automation
+# Legacy env names only — use committed .env.badges.dev / .env.badges.automation
 .env
 .env.qa
 .auth/

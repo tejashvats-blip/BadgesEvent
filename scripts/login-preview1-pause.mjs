@@ -12,7 +12,7 @@ const username = process.env.BADGES_USERNAME?.trim();
 const password = process.env.BADGES_PASSWORD?.trim();
 
 if (!username || !password) {
-  console.error('Set BADGES_USERNAME and BADGES_PASSWORD in .env.badges.p1 (or .env.badges.automation)');
+  console.error('Set BADGES_USERNAME and BADGES_PASSWORD in .env.badges.dev (or .env.badges.automation)');
   process.exit(1);
 }
 

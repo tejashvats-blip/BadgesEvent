@@ -12,7 +12,7 @@ alwaysApply: true
 
 ## App under test
 
-- **Env files (in git, for pipeline):** `.env.badges.p1` (P1 default) and `.env.badges.automation` (QA — `BADGES_ENV=automation` or `npm run test:qa:*`). Loaded via `badgesEnvFile.ts`. Legacy `.env` / `.env.qa` are gitignored fallbacks only.
+- **Env files (in git, for pipeline):** `.env.badges.dev` (dev / Preview 1 default) and `.env.badges.automation` (QA — `BADGES_ENV=automation` or `npm run test:qa:*`). Loaded via `badgesEnvFile.ts`. Legacy `.env` / `.env.qa` are gitignored fallbacks only.
 - **Deployment:** `BADGES_BASE_URL` + optional `BADGES_DEPLOYMENT=preview1` | `event-upgrades` (auto-detected from URL if unset).
 - **Preview 1:** `https://automation.engagifii-preview1.com` — Username / LOG IN; badges in `iframe[title="Badges"]` at `/pages/events/badges`; events **All Events** → **Participants**; Generate badges in `iframe[title="Generate badges"]` via actions dropdown.
 - **Event Upgrades:** `https://eventupgrades.engagifii.in` — Email / Sign In; workspace picker; standalone `/badges`; `/events?...`; **Registrants** tab.

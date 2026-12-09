@@ -12,7 +12,7 @@ npx playwright install chromium
 
 | File | Use |
 |------|-----|
-| `.env.badges.p1` | Preview 1 — default `npm run test:b1` |
+| `.env.badges.dev` | Dev / Preview 1 — default `npm run test:b1` |
 | `.env.badges.automation` | QA — `npm run test:qa:b1` (`BADGES_ENV=automation`) |
 
 Edit credentials and URLs in those files locally as needed. Legacy names `.env` / `.env.qa` stay gitignored and are only a fallback if the badges env files are missing.
@@ -90,7 +90,7 @@ Check out the repo (env files are **in git**, not gitignored). No extra secret i
   workingDirectory: Uatbadges
 ```
 
-Override file path: `BADGES_ENV_FILE=/path/to/custom.env`. Override target: `BADGES_ENV=p1` | `automation` | `qa`.
+Override file path: `BADGES_ENV_FILE=/path/to/custom.env`. Override target: `BADGES_ENV=dev` | `automation` | `qa` (`p1` / `preview1` still map to dev).
 
 Resolution logic: `badgesEnvFile.ts` (loaded from `playwright.config.ts`).
 
