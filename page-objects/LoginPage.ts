@@ -3,6 +3,7 @@ import {
   BADGES_IFRAME_READY_TIMEOUT,
   badgesInteractiveRoot,
   dismissPreview1AnnouncementIfPresent,
+  dismissPreview1PostLoginOverlays,
   ensureBadgesIframeReady,
   isPreview1Shell,
   navigateToBadgesList,
@@ -60,8 +61,8 @@ export class LoginPage {
     await this.loginButtonLegacy.click();
     await this.page.waitForURL(/engagifii-(?:preview1|qa)\.com/i, { timeout: 120_000 });
     await this.page.waitForLoadState('domcontentloaded');
-    await dismissPreview1AnnouncementIfPresent(this.page);
     await expect.poll(() => this.isPreview1AppShellReady(), { timeout: 120_000 }).toBe(true);
+    await dismissPreview1PostLoginOverlays(this.page);
   }
 
   /** Preview 1 shell is usable (not an empty bootstrap / chat-only page). */
@@ -240,6 +241,7 @@ export class LoginPage {
   ) {
     if (isPreview1Shell()) {
       await this.loginViaUi(username, password);
+      await dismissPreview1PostLoginOverlays(this.page);
       await navigateToBadgesList(this.page);
       await ensureBadgesIframeReady(this.page);
       await expect(this.badgeTemplatesHeading).toBeVisible({ timeout: BADGES_IFRAME_READY_TIMEOUT });
@@ -257,6 +259,9 @@ export class LoginPage {
 
   async ensureLoggedIn(username: string, password: string) {
     await this.loginViaUi(username, password);
+    if (isPreview1Shell()) {
+      await dismissPreview1PostLoginOverlays(this.page);
+    }
   }
 
   private async waitForPreview1EventsListReady() {

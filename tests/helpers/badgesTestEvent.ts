@@ -68,8 +68,8 @@ export function badgesPreviewRegistrantSearch(): string {
   return 'martin';
 }
 
-/** B4.4.5 — single Applies to event type (Preview 1 has no VSBA "Contest"). */
-export const PREVIEW1_DEFAULT_APPLIES_TO_EVENT_TYPE = 'testevent-20260924-105101';
+/** B4.4.5 — single Used for event type on Preview 1 / QA. */
+export const PREVIEW1_DEFAULT_APPLIES_TO_EVENT_TYPE = 'Decouple Event Type';
 
 export function badgesAppliesToEventType(): string {
   const explicit = process.env.BADGES_APPLIES_TO_EVENT_TYPE?.trim();

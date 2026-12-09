@@ -32,19 +32,69 @@ export function isPreview1Shell(): boolean {
   return /preview1|automation\.engagifii/i.test(badgesBaseUrl());
 }
 
+async function dismissPreview1ShellOverlayCloseButtons(
+  page: Page,
+  waitForAppearMs: number
+): Promise<void> {
+  const closeButtons = [
+    page.getByRole('button', { name: 'Close announcement' }),
+    page.getByRole('button', { name: /Close what'?s new/i }),
+    page.locator('button.sd-wn__close'),
+  ];
+  const popupHosts = page.locator('sd-new-release-popup, sd-release-announcement');
+
+  const deadline = Date.now() + waitForAppearMs;
+  let seenPopup = false;
+
+  while (Date.now() < deadline) {
+    let clicked = false;
+    for (const locator of closeButtons) {
+      const close = locator.first();
+      if (!(await close.isVisible().catch(() => false))) continue;
+      seenPopup = true;
+      await close.click({ timeout: 10_000 });
+      await close.waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => {});
+      clicked = true;
+      break;
+    }
+    if (clicked) continue;
+
+    if (await popupHosts.first().isVisible().catch(() => false)) {
+      seenPopup = true;
+      await page.waitForTimeout(400);
+      continue;
+    }
+
+    if (!seenPopup && waitForAppearMs <= 5_000) return;
+    if (seenPopup && !clicked) return;
+    await page.waitForTimeout(400);
+  }
+}
+
 /**
- * Post-login announcement on the Preview 1 shell (blocks nav / iframe focus until closed).
+ * Lightweight overlay dismiss (nav / badges) — announcement or what's-new if already visible.
  * Safe to call often — no-op when absent; never throws.
  */
 export async function dismissPreview1AnnouncementIfPresent(page: Page): Promise<void> {
   if (!isPreview1Shell()) return;
   try {
-    const close = page.getByRole('button', { name: 'Close announcement' });
-    if (!(await close.isVisible({ timeout: 3_000 }).catch(() => false))) return;
-    await close.click({ timeout: 5_000 });
-    await close.waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {});
+    await dismissPreview1ShellOverlayCloseButtons(page, 4_000);
   } catch {
     /* optional — first login only */
+  }
+}
+
+/**
+ * After Preview 1 / QA login when the home shell has loaded — closes announcement and
+ * **New in Engagifii** (`sd-wn__close` / Close what's new) if they appear late.
+ */
+export async function dismissPreview1PostLoginOverlays(page: Page): Promise<void> {
+  if (!isPreview1Shell()) return;
+  try {
+    await page.waitForLoadState('load', { timeout: 60_000 }).catch(() => {});
+    await dismissPreview1ShellOverlayCloseButtons(page, 30_000);
+  } catch {
+    /* optional */
   }
 }
 
