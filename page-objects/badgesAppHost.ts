@@ -25,6 +25,21 @@ export function badgesBaseUrl(): string {
   );
 }
 
+/**
+ * Preview 1–style automation shells after OIDC (prod / preview1 / QA / support / hotfix).
+ * Host examples: `automation.engagifii.com`, `automation.engagifii-qa.com`, `automation.engagifii-preview1.com`
+ */
+export const PREVIEW1_AUTOMATION_HOST_RE =
+  /automation\.engagifii(?:-(?:preview1|qa|support|hotfix))?\.com/i;
+
+export function isPreview1AutomationAppUrl(url: string): boolean {
+  try {
+    return PREVIEW1_AUTOMATION_HOST_RE.test(new URL(url).hostname);
+  } catch {
+    return PREVIEW1_AUTOMATION_HOST_RE.test(url);
+  }
+}
+
 export function isPreview1Shell(): boolean {
   const mode = process.env.BADGES_DEPLOYMENT?.trim().toLowerCase();
   if (mode === 'preview1' || mode === 'preview1-shell') return true;

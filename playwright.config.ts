@@ -23,8 +23,9 @@ export default defineConfig({
   retries: 0,
   workers: 1,
   reporter: [
-    ['list'],           // line-style output in the terminal
-    ['html', { open: 'never' }],  // HTML report; use 'on-failure' or 'always' if you prefer
+    ['list'],
+    ['html', { open: 'never' }],
+    ...(process.env.CI ? [['junit', { outputFile: 'test-results/junit.xml' }] as const] : []),
   ],
   use: {
     baseURL,
@@ -32,7 +33,7 @@ export default defineConfig({
     screenshot: 'on',
     video: 'on',
     viewport: { width: 1440, height: 900 },
-    headless: false,
+    headless: true,
     navigationTimeout: 240_000,
     actionTimeout: 60_000,
   },

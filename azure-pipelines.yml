@@ -1,0 +1,83 @@
+# Badges Playwright UAT — Azure DevOps
+# Env: committed .env.badges.dev | .env.badges.automation | .env.badges.prod (BADGES_ENV parameter)
+
+trigger:
+  branches:
+    include:
+      - main
+      - master
+
+pr:
+  branches:
+    include:
+      - main
+      - master
+
+parameters:
+  - name: badgesEnv
+    displayName: Env file (BADGES_ENV)
+    type: string
+    default: automation
+    values:
+      - dev
+      - automation
+      - prod
+  - name: specFile
+    displayName: Playwright spec
+    type: string
+    default: tests/b1-badge-templates-list.spec.ts
+    values:
+      - tests/b1-badge-templates-list.spec.ts
+      - tests/b5/b5-badge-event.spec.ts
+      - tests/b6/b6-permission.spec.ts
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  CI: 'true'
+  BADGES_ENV: ${{ parameters.badgesEnv }}
+
+steps:
+  - task: NodeTool@0
+    displayName: Use Node.js 20
+    inputs:
+      versionSpec: '20.x'
+
+  - script: npm ci
+    displayName: Install dependencies
+
+  - script: npx playwright install chromium --with-deps
+    displayName: Install Playwright Chromium
+
+  - script: npx playwright test ${{ parameters.specFile }}
+    displayName: Playwright (${{ parameters.badgesEnv }} — ${{ parameters.specFile }})
+    env:
+      CI: $(CI)
+      BADGES_ENV: $(BADGES_ENV)
+
+  - task: PublishTestResults@2
+    displayName: Publish JUnit results
+    condition: succeededOrFailed()
+    inputs:
+      testResultsFormat: JUnit
+      testResultsFiles: test-results/junit.xml
+      mergeTestResults: true
+      failTaskOnFailedTests: true
+      testRunTitle: Badges UAT — ${{ parameters.badgesEnv }} — ${{ parameters.specFile }}
+
+  - task: PublishPipelineArtifact@1
+    displayName: Publish HTML report
+    condition: succeededOrFailed()
+    inputs:
+      targetPath: playwright-report
+      artifact: playwright-report-${{ parameters.badgesEnv }}
+      publishLocation: pipeline
+
+  - task: PublishPipelineArtifact@1
+    displayName: Publish test-results (traces, video)
+    condition: succeededOrFailed()
+    inputs:
+      targetPath: test-results
+      artifact: test-results-${{ parameters.badgesEnv }}
+      publishLocation: pipeline

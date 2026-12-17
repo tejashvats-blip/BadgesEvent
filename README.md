@@ -14,8 +14,9 @@ npx playwright install chromium
 |------|-----|
 | `.env.badges.dev` | Dev / Preview 1 — default `npm run test:b1` |
 | `.env.badges.automation` | QA — `npm run test:qa:b1` (`BADGES_ENV=automation`) |
+| `.env.badges.prod` | Prod — `npm run test:prod:b1` (`BADGES_ENV=prod`; edit URL/creds as needed) |
 
-Edit credentials and URLs in those files locally as needed. Legacy names `.env` / `.env.qa` stay gitignored and are only a fallback if the badges env files are missing.
+Edit credentials and URLs in those files as needed. Local runs and the Azure pipeline use **only** these files (no separate `.env` copy).
 
 ## Run B1 tests
 
@@ -73,24 +74,15 @@ Set **`BADGES_TEST_EVENT_NAME`** in the env file for B4 / B6 (full event title).
 
 ## CI / pipeline
 
-Check out the repo (env files are **in git**, not gitignored). No extra secret injection required unless you override.
+Use root **`azure-pipelines.yml`**: set pipeline parameters **Env file (`BADGES_ENV`)** to `dev` | `automation` | `prod` and pick the spec. The same committed `.env.badges.*` files are loaded as locally.
 
-```yaml
-# Preview 1 — example Azure DevOps / generic step
-- script: |
-    npm ci
-    npx playwright install chromium --with-deps
-    npm run test:b1
-  displayName: Badges UAT (P1)
-  workingDirectory: Uatbadges
-
-# QA automation host
-- script: npm run test:qa:b1
-  displayName: Badges UAT (QA)
-  workingDirectory: Uatbadges
+```powershell
+# Same as pipeline (QA example)
+$env:BADGES_ENV = 'automation'
+npx playwright test tests/b1-badge-templates-list.spec.ts
 ```
 
-Override file path: `BADGES_ENV_FILE=/path/to/custom.env`. Override target: `BADGES_ENV=dev` | `automation` | `qa` (`p1` / `preview1` still map to dev).
+Optional override: `BADGES_ENV_FILE` points at a single custom file. `BADGES_ENV=dev` | `automation` | `qa` | `prod` (`p1` / `preview1` map to dev).
 
 Resolution logic: `badgesEnvFile.ts` (loaded from `playwright.config.ts`).
 

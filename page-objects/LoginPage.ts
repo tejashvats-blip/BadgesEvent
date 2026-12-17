@@ -6,6 +6,8 @@ import {
   dismissPreview1PostLoginOverlays,
   ensureBadgesIframeReady,
   isPreview1Shell,
+  isPreview1AutomationAppUrl,
+  PREVIEW1_AUTOMATION_HOST_RE,
   navigateToBadgesList,
   expandEventsShellMenu,
   PREVIEW1_EVENTS_LIST_PATH,
@@ -59,7 +61,7 @@ export class LoginPage {
     await this.username.fill(username);
     await this.passwordLegacy.fill(password);
     await this.loginButtonLegacy.click();
-    await this.page.waitForURL(/engagifii-(?:preview1|qa)\.com/i, { timeout: 120_000 });
+    await this.page.waitForURL(PREVIEW1_AUTOMATION_HOST_RE, { timeout: 120_000 });
     await this.page.waitForLoadState('domcontentloaded');
     await expect.poll(() => this.isPreview1AppShellReady(), { timeout: 120_000 }).toBe(true);
     await dismissPreview1PostLoginOverlays(this.page);
@@ -83,7 +85,7 @@ export class LoginPage {
   }
 
   private async isPreview1LoggedIn() {
-    if (!/engagifii-(?:preview1|qa)\.com/i.test(this.page.url())) return false;
+    if (!isPreview1AutomationAppUrl(this.page.url())) return false;
     if (await this.isLegacyEngagifiiLoginForm()) return false;
     return this.isPreview1AppShellReady();
   }

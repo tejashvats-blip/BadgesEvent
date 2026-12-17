@@ -12,7 +12,9 @@ const username = process.env.BADGES_USERNAME?.trim();
 const password = process.env.BADGES_PASSWORD?.trim();
 
 if (!username || !password) {
-  console.error('Set BADGES_USERNAME and BADGES_PASSWORD in .env.badges.dev (or .env.badges.automation)');
+  console.error(
+    'Set BADGES_USERNAME and BADGES_PASSWORD in .env.badges.dev (.automation / .prod via BADGES_ENV)'
+  );
   process.exit(1);
 }
 
@@ -27,7 +29,9 @@ if (/Account\/Login|azurewebsites\.net/i.test(page.url())) {
   await page.getByRole('textbox', { name: 'Username' }).fill(username);
   await page.getByPlaceholder('Enter Password').fill(password);
   await page.getByRole('button', { name: 'LOG IN' }).click();
-  await page.waitForURL(/automation\.engagifii-preview1\.com/i, { timeout: 120_000 });
+  await page.waitForURL(/automation\.engagifii(?:-(?:preview1|qa|support|hotfix))?\.com/i, {
+    timeout: 120_000,
+  });
 }
 
 await page.locator('a').filter({ hasText: 'event' }).first().click({ timeout: 60_000 }).catch(() => {});

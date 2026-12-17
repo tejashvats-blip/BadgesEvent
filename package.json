@@ -22,7 +22,10 @@
     "test:b2.4.2": "node scripts/run-b2-section.mjs 2.4",
     "test:qa:b1": "cross-env BADGES_ENV=automation playwright test tests/b1-badge-templates-list.spec.ts",
     "test:qa:b5": "cross-env BADGES_ENV=automation playwright test tests/b5/b5-badge-event.spec.ts",
-    "test:qa:b6": "cross-env BADGES_ENV=automation playwright test tests/b6/b6-permission.spec.ts"
+    "test:qa:b6": "cross-env BADGES_ENV=automation playwright test tests/b6/b6-permission.spec.ts",
+    "test:prod:b1": "cross-env BADGES_ENV=prod playwright test tests/b1-badge-templates-list.spec.ts",
+    "test:prod:b5": "cross-env BADGES_ENV=prod playwright test tests/b5/b5-badge-event.spec.ts",
+    "test:prod:b6": "cross-env BADGES_ENV=prod playwright test tests/b6/b6-permission.spec.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.58.2",

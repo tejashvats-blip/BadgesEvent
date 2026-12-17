@@ -18,7 +18,7 @@ export const test = base.extend<Fixtures>({
     async ({ page, loginPage }, use, testInfo) => {
       const username = process.env.BADGES_USERNAME ?? '';
       const password = process.env.BADGES_PASSWORD ?? '';
-      testInfo.skip(!username || !password, 'Set BADGES_USERNAME and BADGES_PASSWORD in .env');
+      testInfo.skip(!username || !password, 'Set BADGES_USERNAME and BADGES_PASSWORD in .env.badges.* (BADGES_ENV)');
 
       const workspaceSlug = process.env.BADGES_WORKSPACE ?? 'vsba';
       const workspaceName =
