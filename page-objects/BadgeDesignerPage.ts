@@ -2201,6 +2201,40 @@ export class BadgeDesignerPage {
   }
 
   /**
+   * CI theme swatches often have no hex accessible name. Prefer `#1155cc`, else the
+   * swatch whose fill is rgb(17, 85, 204).
+   */
+  private async clickTextColorSwatch(hex: string) {
+    const normalized = hex.replace('#', '').toLowerCase();
+    const named = this.r.getByRole('button', { name: new RegExp(`^#${normalized}$`, 'i') }).first();
+    if (await named.isVisible().catch(() => false)) {
+      await named.click({ timeout: CLICK_TIMEOUT });
+      return;
+    }
+    const popover = this.textColorPopover();
+    await expect(popover).toBeVisible({ timeout: EXPECT_TIMEOUT });
+    const r = parseInt(normalized.slice(0, 2), 16);
+    const g = parseInt(normalized.slice(2, 4), 16);
+    const b = parseInt(normalized.slice(4, 6), 16);
+    const swatches = popover.locator('button, [role="option"]');
+    const index = await swatches.evaluateAll((nodes, rgb) => {
+      const want = `rgb(${rgb.r},${rgb.g},${rgb.b})`;
+      return nodes.findIndex((node) => {
+        const probe = [node, ...Array.from(node.querySelectorAll('*'))];
+        return probe.some((el) => {
+          const label = `${el.getAttribute('aria-label') ?? ''} ${el.getAttribute('title') ?? ''}`;
+          if (new RegExp(rgb.hex, 'i').test(label)) return true;
+          return getComputedStyle(el).backgroundColor.replace(/\s+/g, '') === want;
+        });
+      });
+    }, { r, g, b, hex: normalized });
+    if (index < 0) {
+      throw new Error(`Text color swatch #${normalized} was not in the open picker`);
+    }
+    await swatches.nth(index).click({ timeout: CLICK_TIMEOUT });
+  }
+
+  /**
    * B3.4.1 — Organization line only: bold, 18px, blue text (#1155cc).
    * Pale yellow highlight (#fff2cc) / Highlight pressed — TODO when chip styling is assertable.
    * Preview scale renders 18px as about 16.2px, so size is checked on the spinbutton.
@@ -2218,7 +2252,7 @@ export class BadgeDesignerPage {
 
     const field3Editor = this.r.getByRole('textbox', { name: 'Field 3 text' });
     await this.r.getByRole('button', { name: 'Text color' }).click({ timeout: CLICK_TIMEOUT });
-    await this.r.getByRole('button', { name: '#1155cc', exact: true }).first().click({ timeout: CLICK_TIMEOUT });
+    await this.clickTextColorSwatch('#1155cc');
     await field3Editor.click({ timeout: CLICK_TIMEOUT });
 
     // TODO B3.4.1: pick #fff2cc highlight; assert Highlight control / computed highlight on org line.
