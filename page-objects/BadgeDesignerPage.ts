@@ -2206,13 +2206,20 @@ export class BadgeDesignerPage {
    */
   private async clickTextColorSwatch(hex: string) {
     const normalized = hex.replace('#', '').toLowerCase();
-    const named = this.r.getByRole('button', { name: new RegExp(`^#${normalized}$`, 'i') }).first();
-    if (await named.isVisible().catch(() => false)) {
-      await named.click({ timeout: CLICK_TIMEOUT });
-      return;
-    }
     const popover = this.textColorPopover();
     await expect(popover).toBeVisible({ timeout: EXPECT_TIMEOUT });
+
+    const named = popover.getByRole('button', { name: new RegExp(`^#${normalized}$`, 'i') }).first();
+    if (await named.isVisible().catch(() => false)) {
+      try {
+        await named.scrollIntoViewIfNeeded({ timeout: CLICK_TIMEOUT });
+        await named.click({ timeout: 15_000 });
+        return;
+      } catch {
+        /* CI: hex button visible but blocked/detached — match by fill below */
+      }
+    }
+
     const r = parseInt(normalized.slice(0, 2), 16);
     const g = parseInt(normalized.slice(2, 4), 16);
     const b = parseInt(normalized.slice(4, 6), 16);
@@ -2231,7 +2238,9 @@ export class BadgeDesignerPage {
     if (index < 0) {
       throw new Error(`Text color swatch #${normalized} was not in the open picker`);
     }
-    await swatches.nth(index).click({ timeout: CLICK_TIMEOUT });
+    const byFill = swatches.nth(index);
+    await byFill.scrollIntoViewIfNeeded({ timeout: CLICK_TIMEOUT });
+    await byFill.click({ timeout: CLICK_TIMEOUT });
   }
 
   /**
