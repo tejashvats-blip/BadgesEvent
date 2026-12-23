@@ -11,7 +11,7 @@ export const PREVIEW1_DEFAULT_TEST_EVENT_NAME = 'Event_20260507-100158';
 
 /** B5 only — decouple event with working Generate badges export (Preview 1 / QA). */
 export const B5_DEFAULT_TEST_EVENT_NAME = 'Test event decouple 20261030072513';
-export const B5_DEFAULT_TEST_EVENT_ID = '683d3dbe-9b99-43b6-c4a7-08df364f8c6f';
+export const B5_DEFAULT_TEST_EVENT_ID = '683d3dbe-9b99-43b6-c4a7-08df364fbc6f';
 
 /**
  * Workspace test event — `.env` → `BADGES_TEST_EVENT_NAME`, or Preview 1 default when unset.

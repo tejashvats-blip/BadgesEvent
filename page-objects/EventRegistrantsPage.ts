@@ -12,6 +12,10 @@ import {
 
 const CLICK_TIMEOUT = 30_000;
 const REGISTRANTS_LOAD_TIMEOUT = 120_000;
+/** B5 deep link — wait for event detail / registrants before next path or list fallback. */
+const B5_EVENT_ID_NAV_READY_MS = 60_000;
+/** Preview 1 events list search — row link after filter. */
+const SHELL_EVENTS_SEARCH_LINK_TIMEOUT = 120_000;
 const SHELL_GENERATE_BADGES_OPEN_RETRIES = 3;
 
 function logParticipants(step: string, detail?: Record<string, unknown>) {
@@ -90,7 +94,7 @@ export class EventRegistrantsPage {
     const eventLink = this.page
       .getByRole('link', { name: new RegExp(`^${escapeRegExp(prefix)}`, 'i') })
       .first();
-    await expect(eventLink).toBeVisible({ timeout: 60_000 });
+    await expect(eventLink).toBeVisible({ timeout: SHELL_EVENTS_SEARCH_LINK_TIMEOUT });
     return eventLink;
   }
 
@@ -148,6 +152,17 @@ export class EventRegistrantsPage {
 
     if (isPreview1Shell() && options.eventId?.trim()) {
       const id = options.eventId.trim();
+      const registrantsPath = `/pages/events/${id}/registrants`;
+      logParticipants('open B5 event by id', { path: registrantsPath });
+      await this.page.goto(registrantsPath, { waitUntil: 'domcontentloaded' });
+      const registrantsReady = await this.shellParticipantsReadyMarker()
+        .isVisible({ timeout: B5_EVENT_ID_NAV_READY_MS })
+        .catch(() => false);
+      if (registrantsReady) {
+        await this.waitForRegistrantsTableLoaded();
+        return;
+      }
+
       const candidatePaths = [
         `/pages/events/eventdetails/${id}`,
         `/pages/events/eventdetail/${id}`,
@@ -159,7 +174,7 @@ export class EventRegistrantsPage {
         const detailReady = await this.page
           .getByText(/Event Type:/i)
           .first()
-          .isVisible({ timeout: 15_000 })
+          .isVisible({ timeout: B5_EVENT_ID_NAV_READY_MS })
           .catch(() => false);
         if (!detailReady) continue;
         await this.page.getByText('Participants').click({ timeout: CLICK_TIMEOUT });
@@ -167,6 +182,7 @@ export class EventRegistrantsPage {
         return;
       }
       logParticipants('open B5 by id — fallback to events search', { eventId: id });
+      await this.page.waitForTimeout(B5_EVENT_ID_NAV_READY_MS);
     }
 
     await this.openRegistrantsForEvent(search, match);
