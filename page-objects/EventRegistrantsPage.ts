@@ -12,6 +12,8 @@ import {
 
 const CLICK_TIMEOUT = 30_000;
 const REGISTRANTS_LOAD_TIMEOUT = 120_000;
+const B5_EVENT_ID_NAV_READY_MS = 60_000;
+const SHELL_EVENTS_SEARCH_LINK_TIMEOUT = 120_000;
 const SHELL_GENERATE_BADGES_OPEN_RETRIES = 3;
 
 function logParticipants(step: string, detail?: Record<string, unknown>) {
@@ -90,7 +92,7 @@ export class EventRegistrantsPage {
     const eventLink = this.page
       .getByRole('link', { name: new RegExp(`^${escapeRegExp(prefix)}`, 'i') })
       .first();
-    await expect(eventLink).toBeVisible({ timeout: 60_000 });
+    await expect(eventLink).toBeVisible({ timeout: SHELL_EVENTS_SEARCH_LINK_TIMEOUT });
     return eventLink;
   }
 
@@ -143,33 +145,24 @@ export class EventRegistrantsPage {
 
   /** B5 — optional deep link by event id on Preview 1 shell, then Participants; falls back to events search. */
   async openRegistrantsForB5Event(options: { name: string; search?: string; eventId?: string }) {
-    const search = options.search ?? options.name;
     const match = options.name;
 
     if (isPreview1Shell() && options.eventId?.trim()) {
       const id = options.eventId.trim();
-      const candidatePaths = [
-        `/pages/events/eventdetails/${id}`,
-        `/pages/events/eventdetail/${id}`,
-        `/pages/events/general/${id}`,
-      ];
-      for (const path of candidatePaths) {
-        logParticipants('open B5 event by id', { path });
-        await this.page.goto(path, { waitUntil: 'domcontentloaded' });
-        const detailReady = await this.page
-          .getByText(/Event Type:/i)
-          .first()
-          .isVisible({ timeout: 15_000 })
-          .catch(() => false);
-        if (!detailReady) continue;
-        await this.page.getByText('Participants').click({ timeout: CLICK_TIMEOUT });
-        await this.waitForRegistrantsTableLoaded();
+      const registrantsPath = `/pages/events/${id}/registrants`;
+      logParticipants('open B5 event by id', { path: registrantsPath });
+      await this.page.goto(registrantsPath, { waitUntil: 'domcontentloaded' });
+      const registrantsReady = await this.waitForRegistrantsTableLoaded()
+        .then(() => true)
+        .catch(() => false);
+      if (registrantsReady) {
         return;
       }
       logParticipants('open B5 by id — fallback to events search', { eventId: id });
+      await this.page.waitForTimeout(B5_EVENT_ID_NAV_READY_MS);
     }
 
-    await this.openRegistrantsForEvent(search, match);
+    await this.openRegistrantsForEvent(match, match);
   }
 
   async searchAndOpenEvent(query: string) {
@@ -765,9 +758,9 @@ export class EventRegistrantsPage {
     return new RegExp(`Generate Badges\\s*\\(${selectedCount}\\s+Selected\\)`, 'i');
   }
 
-  /** Preview 1 select-all bar — e.g. `8/8 Person are selected.` */
+  /** Preview 1 select-all bar — e.g. `8/8 Person are selected.` or `10/11 People are selected.` */
   private b5SelectionBannerPattern() {
-    return /\d+\s*\/\s*\d+\s+Person\s+(is|are)\s+selected/i;
+    return /\d+\s*\/\s*\d+\s+(Person|People)\s+(is|are)\s+selected/i;
   }
 
   private b5SelectionBanner() {

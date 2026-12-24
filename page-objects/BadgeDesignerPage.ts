@@ -2546,7 +2546,9 @@ export class BadgeDesignerPage {
       'Title and organization'
     );
     await expect(this.combineFieldsSeparatorCombobox()).toBeVisible();
-    await this.combineFieldsSubmitButton().click({ timeout: CLICK_TIMEOUT });
+    const submit = this.combineFieldsSubmitButton();
+    await expect(submit).toBeEnabled({ timeout: EXPECT_TIMEOUT });
+    await submit.click({ timeout: CLICK_TIMEOUT });
     await expect(dialog).toBeHidden({ timeout: EXPECT_TIMEOUT });
     await this.assertCombinedTitleAndOrganizationSaved();
   }

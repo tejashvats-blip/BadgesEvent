@@ -40,7 +40,12 @@ test.describe('Badges UAT @badges', () => {
         .getByRole('link', { name: /badge template|Uat badges|UAT Badge|Default badge/i })
         .first();
 
+    console.log(
+      `[badges-uat] B1 start — seed: ${seedTemplate}, workspace default: ${workspaceDefaultTemplate}`
+    );
+
     await test.step('B1.1 — open the list and row actions menu', async () => {
+      console.log('[badges-uat] B1.1 — open the list and row actions menu');
       await badgeTemplates.openFromSidebar();
       await badgeTemplates.expectListShell();
       await badgeTemplates.expectDefaultBadgeRow();
@@ -59,6 +64,7 @@ test.describe('Badges UAT @badges', () => {
     });
 
     await test.step('B1.2.1 — sort by Template A→Z then Z→A', async () => {
+      console.log('[badges-uat] B1.2.1 — sort by Template A→Z then Z→A');
       await badgeTemplates.goto();
       await badgeTemplates.sortTemplate.click();
       await badgeTemplates.sortTemplate.click();
@@ -67,22 +73,26 @@ test.describe('Badges UAT @badges', () => {
     });
 
     await test.step('B1.2.2 — sort by Modified on', async () => {
+      console.log('[badges-uat] B1.2.2 — sort by Modified on');
       await badgeTemplates.sortModifiedOn.click();
       await expect(badgeTemplates.sortModifiedOn).toBeFocused();
     });
 
     await test.step('B1.2.3 — search templates (UAT)', async () => {
+      console.log(`[badges-uat] B1.2.3 — search templates (${seedTemplate})`);
       await badgeTemplates.searchTemplates(badgeTemplates.searchQueryFor(seedTemplate), seedTemplate);
       await badgeTemplates.clearSearch();
       await expect(badgeTemplates.templateCount).toBeVisible();
     });
 
     await test.step('B1.2.4 — filter Applies to: Workspace default', async () => {
+      console.log('[badges-uat] B1.2.4 — filter Applies to: Workspace default');
       await badgeTemplates.filterByWorkspaceDefault();
       await badgeTemplates.clearAppliesToFilter();
     });
 
     await test.step('B1.2.5 — pills Events, Default, All', async () => {
+      console.log('[badges-uat] B1.2.5 — pills Events, Default, All');
       await badgeTemplates.filterEvents.click();
       await badgeTemplates.expectAppliesToFilterActive(badgeTemplates.filterEvents);
       await badgeTemplates.filterDefault.click();
@@ -92,6 +102,7 @@ test.describe('Badges UAT @badges', () => {
     });
 
     await test.step('B1.2.6 — Columns: hide Created by then show again', async () => {
+      console.log('[badges-uat] B1.2.6 — Columns: hide Created by then show again');
       const column = BadgeTemplatesPage.columnsToggleProbeColumn;
       const createdBy = badgeTemplates.columnHeaderButton(column);
       await badgeTemplates.toggleColumnVisibility(column, false);
@@ -102,12 +113,14 @@ test.describe('Badges UAT @badges', () => {
     });
 
     await test.step('B1.3.1 — New template opens designer (Blank, saved)', async () => {
+      console.log('[badges-uat] B1.3.1 — New template opens designer (Blank, saved)');
       await badgeTemplates.goto();
       await badgeTemplates.newTemplateButton.click();
       await designer.expectNewTemplateShell();
     });
 
     await test.step('B1.3.2 — Back to list; new row unassigned Used for', async () => {
+      console.log('[badges-uat] B1.3.2 — Back to list; new row unassigned Used for');
       createdName = (
         await br()
           .getByRole('button', { name: /^New badge template \d+$/ })
@@ -122,6 +135,7 @@ test.describe('Badges UAT @badges', () => {
     });
 
     await test.step('B1.3.3 — Copy from row menu', async () => {
+      console.log(`[badges-uat] B1.3.3 — Copy from row menu (${createdName})`);
       await badgeTemplates.openActionsMenu(createdName);
       await badgeTemplates.copyTemplateMenuItem().click();
       await expect(badgeTemplates.copyTemplateSuccessToast()).toBeVisible({ timeout: 30_000 });
@@ -132,6 +146,7 @@ test.describe('Badges UAT @badges', () => {
 
     await test.step('B1.3.4 — Delete copy with confirmation', async () => {
       const copyName = `${createdName} (copy)`;
+      console.log(`[badges-uat] B1.3.4 — Delete copy with confirmation (${copyName})`);
       await designer.returnToList();
       await badgeTemplates.openActionsMenu(copyName);
       await br().getByRole('menuitem', { name: 'Delete' }).click();
@@ -142,6 +157,7 @@ test.describe('Badges UAT @badges', () => {
     });
 
     await test.step('B1.3.5 — workspace default row: Workspace default menu', async () => {
+      console.log(`[badges-uat] B1.3.5 — workspace default row (${workspaceDefaultTemplate})`);
       await badgeTemplates.openActionsMenu(workspaceDefaultTemplate);
       await expect(br().getByRole('menuitem', { name: 'Workspace default' })).toBeVisible();
       await badgeTemplates.closeActionsMenu();
